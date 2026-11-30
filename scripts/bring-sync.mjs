@@ -10,7 +10,7 @@
 //            ROY OS    -> asked once in this Terminal (hidden), kept in the macOS Keychain. Nothing is written to the project.
 import { chromium } from "playwright";
 import { createClient } from "@supabase/supabase-js";
-import { readFileSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { readFileSync, mkdirSync, rmSync, statSync, readdirSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { homedir } from "node:os";
@@ -24,7 +24,7 @@ const PROFILE = join(homedir(), ".roy-bring-profile");
 const KEYCHAIN = "roy-os-sync";
 // Cloud mode (GitHub Actions): everything comes from one secret ROY_CLOUD (base64 JSON), nothing from this Mac's Keychain/profile.
 const CLOUD = process.env.ROY_CLOUD ? JSON.parse(Buffer.from(process.env.ROY_CLOUD, "base64").toString("utf8")) : null;
-if (CLOUD) { const _log = console.log; console.log = (...a) => { const t = String(a[0] ?? ""); if (/^(Përfundoi|Gabim|Pagesat|Kujdes|BringPlus:|\d+ njoftime|Një sinkronizim|Përmbledhja)/.test(t)) _log(...a); }; } // keep customer names out of public logs
+if (CLOUD) { const _log = console.log; console.log = (...a) => { const t = String(a[0] ?? ""); if (/^(Përfundoi|Gabim|Pagesat|Kujdes|Probleme|BringPlus:|\d+ njoftime|Një sinkronizim|Përmbledhja)/.test(t)) _log(...a); }; } // keep customer names out of public logs
 const POSTAGE = [[/koso/i, "Kosovë", 2.5], [/alban|shqip/i, "Shqipëri", 6], [/macedon|maqed/i, "Maqedoni e Veriut", 6]];
 const COUNTRY_BY_FLAG = (alt) => (POSTAGE.find(([re]) => re.test(alt)) ?? [null, "Kosovë", 2.5]).slice(1);
 // BringPlus status -> how far the order should go in ROY OS. null = do not import.
@@ -42,8 +42,20 @@ const kcSet = (acct, v) => spawnSync("security", ["add-generic-password", "-U", 
 /** Sends to the work chat by default; pass a chat id to send elsewhere (the AI chat). */
 async function tgSend(text, toChat) {
   const token = kc("tg_token"), chat = toChat || kc("tg_chat"); if (!token || !chat) return false;
-  try { const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: chat, text: text.slice(0, 3500) }) }); return r.ok; } catch { return false; }
+  // Telegram refuses bursts (HTTP 429 "Too Many Requests"); before, such a message was lost for good. Now it waits and retries.
+  for (let i = 0; i < 5; i++) {
+    try {
+      const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: chat, text: text.slice(0, 3500) }), signal: AbortSignal.timeout(20_000) });
+      if (r.ok) return true;
+      const j = await r.json().catch(() => ({}));
+      if (r.status !== 429 && r.status < 500) { console.log(`Kujdes: Telegram e refuzoi mesazhin (${r.status}): ${j.description ?? ""}`); return false; }
+      await new Promise((res) => setTimeout(res, ((j.parameters?.retry_after ?? 3) + 1) * 1000));
+    } catch { await new Promise((res) => setTimeout(res, 3000)); }
+  }
+  console.log("Kujdes: një njoftim Telegram nuk u dërgua pas 5 provave.");
+  return false;
 }
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 async function setupTelegram() {
   console.log("1) Te Telegram hapni @BotFather, shkruani /newbot dhe ndiqni hapat. Ai ju jep një çelës (token).\n2) Hapni botin e ri dhe shtypni START (ose shkruani 'hi').\n");
   const token = (await ask("Ngjitni çelësin e botit këtu (nuk shfaqet): ", true)).trim();
@@ -139,13 +151,18 @@ async function readPayouts() {
     catch { const t = (await page.evaluate(() => document.body.innerText).catch(() => "")).replace(/\s+/g, " ").slice(0, 300); throw new Error(`nuk u gjet tabela (${page.url()}) — faqja tregon: ${t}`); }
     await page.waitForTimeout(800);
     const rows = await page.$$eval("tbody tr", (trs) => trs.map((tr) => [...tr.querySelectorAll("td")].map((td) => (td.innerText ?? "").replace(/\s+/g, " ").trim())));
+    // Tolerant reading: dates with "/" or ".", with or without seconds; amounts like "12,50 €", "€ 12.50", "12,50 EUR";
+    // any status word (before, an unknown status or date format made the payout silently skipped -> no notification).
+    const DATE = /^(\d{1,2})[\/.](\d{1,2})[\/.](\d{4})(?:[ ,T]+\d{1,2}:\d{2}(?::\d{2})?)?$/;
+    const isMoney = (x) => /\d/.test(x) && /€|\beur\b/i.test(x) && !/\(/.test(x);
     return rows.map((c) => {
-      const id = c.find((x) => /^\d{1,8}$/.test(x)); if (!id) return null;
-      const euro = c.filter((x) => /^[\d.,]+\s?€$/.test(x));
-      const status = c.find((x) => /dërgesë|pranuar|krijuar|paguar|dorëzuar|likuid/i.test(x) && !/^\d/.test(x)) ?? "";
-      const created = c.find((x) => /^\d\d\/\d\d\/\d{4} \d\d:\d\d$/.test(x)) ?? "";
-      const m = created.match(/^(\d\d)\/(\d\d)\/(\d{4})/);
-      return { id, status, amount: euro[euro.length - 1] ?? "", parcels: c.find((x) => /^\d+ \(.*€\)$/.test(x)) ?? "", period: c.find((x) => /^\d\d\/\d\d\/\d{4} - \d\d\/\d\d\/\d{4}$/.test(x)) ?? "", createdAt: m ? new Date(`${m[3]}-${m[2]}-${m[1]}T00:00:00`) : null };
+      const id = c.slice(1).find((x) => /^#?\d{1,8}$/.test(x))?.replace("#", ""); if (!id) return null; // c[0] is the row number, not the payout id
+      const euro = c.filter(isMoney);
+      const status = c.find((x) => /dërgesë|dergese|pranuar|krijuar|paguar|dorëzuar|likuid|pritje|proces|aprovuar|konfirmuar|refuzuar|anuluar|transfer|përfunduar|perfunduar|gati|derguar|dërguar/i.test(x) && !/^\d/.test(x) && !isMoney(x)) ?? "";
+      const created = c.find((x) => DATE.test(x)) ?? "";
+      const m = created.match(DATE);
+      return { id, status: status || "pa status", amount: euro[euro.length - 1] ?? "", parcels: c.find((x) => /^\d+ \(.*\)$/.test(x)) ?? "", period: c.find((x) => /^\d{1,2}[\/.]\d{1,2}[\/.]\d{4}\s*-\s*\d{1,2}[\/.]\d{1,2}[\/.]\d{4}$/.test(x)) ?? "",
+        createdAt: m ? new Date(`${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}T00:00:00`) : null };
     }).filter(Boolean);
   } finally { await ctx.close(); }
 }
@@ -235,11 +252,26 @@ async function exportCloud() {
   const r = spawnSync("pbcopy", { input: b64 });
   console.log(r.status === 0 ? `U kopjua në clipboard (${Math.round(b64.length / 1024)} KB). Ngjitni te GitHub si sekret me emrin ROY_CLOUD. Mos e ngjitni askund tjetër.` : "pbcopy dështoi.");
 }
+/** Weekly market research files (research/*.json, written by Claude's scheduled research) go into ROY OS once. Mac only: needs the Keychain sign-in. */
+function saveResearch() {
+  try {
+    const dir = new URL("../research/", import.meta.url);
+    for (const f of readdirSync(dir).filter((n) => /^\d{4}-\d{2}-\d{2}.*\.json$/.test(n))) {
+      const path = new URL(f, dir).pathname;
+      try { statSync(path + ".done"); continue; } catch {}
+      const r = spawnSync(process.execPath, [new URL("./save-research.mjs", import.meta.url).pathname, path], { encoding: "utf8", timeout: 60_000 });
+      writeFileSync(path + ".log", (r.stdout || "") + (r.stderr || ""));
+      if (r.status === 0) writeFileSync(path + ".done", new Date().toISOString());
+    }
+  } catch {}
+}
+
 async function main() {
   if (has("--telegram")) return setupTelegram();
   if (val("--history")) return history();
   if (has("--export-cloud")) return exportCloud();
   if (LOGIN) return readParcels();
+  if (!CLOUD) saveResearch();
   // One run at a time: two browsers on the same profile break the BringPlus session ("Nuk jeni i futur").
   const LOCK = "/tmp/roy-bring-sync.lock";
   try { if (Date.now() - statSync(LOCK).mtimeMs > 5 * 60 * 1000) rmSync(LOCK, { recursive: true, force: true }); } catch {}
@@ -248,7 +280,7 @@ async function main() {
   const { url, anon } = env(); if (!url || !anon) throw new Error("Mungon NEXT_PUBLIC_SUPABASE_URL ose ANON_KEY në .env.local.");
   const parcels = (await readParcels()).map(normalise);
   console.log(`BringPlus: ${parcels.length} dërgesa u lexuan.`);
-  let payouts = []; try { payouts = await readPayouts(); } catch (e) { console.log("Pagesat nuk u lexuan: " + e.message.split("\n")[0]); }
+  let payouts = [], payoutErr = ""; try { payouts = await readPayouts(); } catch (e) { payoutErr = e.message.split("\n")[0].slice(0, 200); console.log("Pagesat nuk u lexuan: " + payoutErr); }
   const { email, pass } = await osCredentials();
   const db = createClient(url, anon, { auth: { persistSession: false } });
   const { error: le } = await db.auth.signInWithPassword({ email, password: pass });
@@ -396,15 +428,27 @@ async function main() {
     if (DONE.has(p.status) && deliveredRecent) items.push([`bring:${p.id}:s:dorezuar`, `Dorëzuar: ${who}`, `${p.product} · ${p.total}€ u dorëzua te klienti.`, "info"]);
     if (recent && /refuzuar/i.test(p.status)) items.push([`bring:${p.id}:s:refuzuar`, `Refuzuar: ${who}`, `Statusi: "${p.status}". ${p.product} · ${p.total}€. Telefoni: ${p.phone || "—"}.`, "critical"]);
     if (recent && p.status === "E kthyer") items.push([`bring:${p.id}:s:kthyer`, `Kthyer: ${who}`, "Dërgesa u kthye te ju sipas BringPlus. Kontrolloni porosinë.", "critical"]);
-    if (DONE.has(p.status)) { for (const it of items) await emit(p, it); continue; }
+    // Every other BringPlus status change (në magazinë/depo, në shpërndarje, pickup, gati për likuidim, e likuiduar, ...):
+    // before, only new/delivered/refused/returned/problematic were sent. Now any change of status is sent once.
+    const SPECIFIC = /^(E dorëzuar|E kthyer|Problematike|Për refuzim)$|refuzuar/i;
+    const PAID = /likuid/i; // liquidated / ready for liquidation: no phone messages (owner asked)
+    if (!p.status) continue; // status not read (page half-loaded): never alert on a guess
+    if (prev != null && p.status && prev !== p.status && !SPECIFIC.test(p.status) && !PAID.test(p.status))
+      items.push([`bring:${p.id}:chg:${p.status}`, `${p.status}: ${who}`, `Statusi në BringPlus ndryshoi: "${prev}" → "${p.status}". ${p.product} · ${p.total}€.`, "info"]);
+    if (DONE.has(p.status)) {
+      // courier comments on delivered parcels were ignored before
+      if (p.comment && !PAID.test(p.status) && !DONE.has(prev)) items.push([`bring:${p.id}:c:${hash(p.comment)}`, `BringPlus: ${who}`, p.comment, "warning"]);
+      for (const it of items) await emit(p, it); continue;
+    }
     if (p.comment) items.push([`bring:${p.id}:c:${hash(p.comment)}`, `BringPlus: ${who}`, p.comment, "warning"]);
     if (p.status === "Problematike" || p.status === "Për refuzim") items.push([`bring:${p.id}:s:${p.status}`, `${p.status}: ${who}`, `Statusi në BringPlus është "${p.status}". Telefoni i klientit: ${p.phone || "—"}.`, "warning"]);
     for (const it of items) await emit(p, it);
   }
   // Payouts: tell the owner when a payout is created and when its status changes (e.g. "Pranuar nga shitësi" = money received).
+  if (payoutErr) await emit({ id: "payout-read" }, [`payout-read-fail:${new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Berlin" })}`, "Pagesat e BringPlus nuk po lexohen", `Sinkronizimi nuk arriti të lexojë faqen e pagesave: ${payoutErr}`, "warning"]);
   for (const q of payouts) {
-    if (!q.status || !q.createdAt) continue;
-    const fresh = q.createdAt >= addDaysLocal(new Date(), -14); if (!fresh && /pranuar/i.test(q.status)) continue;
+    // a missing date no longer hides the payout (before: no date -> no notification at all)
+    const fresh = !q.createdAt || q.createdAt >= addDaysLocal(new Date(), -10); if (!fresh) continue;
     const sum = `${q.amount}${q.parcels ? " · " + q.parcels : ""}${q.period ? " · " + q.period : ""}`;
     const msg = /pranuar/i.test(q.status) ? [`payout:${q.id}:${q.status}`, `Pagesa ${q.id} u pranua`, `${sum}. Statusi: ${q.status}.`, "info"]
       : [`payout:${q.id}:${q.status}`, `Pagesë nga BringPlus (${q.id}): ${q.status}`, `${sum}.`, "info"];
@@ -505,8 +549,10 @@ async function main() {
     if (isNew) { await tgSend(`${title}\n\n${lines.join("\n")}`); console.log("Përmbledhja e ditës u dërgua."); }
   }
   if (alerts) console.log(`${alerts} njoftime të reja u shtuan te ROY OS.`);
-  for (const t of toPhone.slice(0, 15)) await tgSend(t);
-  if (toPhone.length > 15) await tgSend(`... dhe edhe ${toPhone.length - 15} njoftime të tjera te ROY OS.`);
+  // paced sending (Telegram allows ~1 message/second per chat); the cap only protects against a flood after a long outage
+  const CAP = 25;
+  for (const t of toPhone.slice(0, CAP)) { await tgSend(t); await pause(1100); }
+  if (toPhone.length > CAP) await tgSend(`... dhe edhe ${toPhone.length - CAP} njoftime të tjera te ROY OS (faqja Njoftimet).`);
   if (!DRY) await heartbeat(db, orgId, true, `${parcels.length} dërgesa · ${out.created} të reja · ${out.updated} statuse`);
   console.log(`\nPërfundoi${DRY ? " (provë, asgjë nuk u ndryshua)" : ""}: ${out.created} të reja, ${out.updated} statuse të përditësuara, ${out.skipped} të anashkaluara.`);
   if (out.failed.length) console.log("Probleme:", out.failed.map(([i, w]) => `${i}: ${w}`).join("; "));
