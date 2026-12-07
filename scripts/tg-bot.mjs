@@ -11,7 +11,7 @@ const APP = (CLOUD.app || process.env.ROY_APP_URL || "https://roy-jewelry-os.ver
 const TOKEN = CLOUD.kc?.tg_token; const EMAIL = CLOUD.kc?.email; const PASS = EMAIL ? CLOUD.kc?.[EMAIL] : "";
 const tg = (method, body) => fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(65_000) }).then((r) => r.json()).catch(() => null);
 
-const HELP = "👋 Jam ROY AI. Më shkruani çdo pyetje për biznesin, p.sh.:\n• Sa shita sot / këtë javë?\n• Cili produkt po shitet më shumë?\n• Cili qytet refuzon më shumë?\n• Çfarë të reklamoj këtë javë dhe me sa para?\n• Më shkruaj një caption për Instagram për Unaze Bow\n• Më jep 3 ide video për TikTok këtë javë\n\n🔎 Çdo mëngjes pas orës 8 ju dërgoj kërkimin e tregut (unaza, Pandora, sete, byzylykë). /kerko — kërkim i ri tani.\n\nMë shkruani normalisht, si në bisedë.\n/harro — nis bisedë të re";
+const HELP = "👋 Jam ROY AI. Më shkruani çdo pyetje për biznesin, p.sh.:\n• Sa shita sot / këtë javë?\n• Cili produkt po shitet më shumë?\n• Cili qytet refuzon më shumë?\n• Çfarë të reklamoj këtë javë dhe me sa para?\n• Më shkruaj një caption për Instagram për Unaze Bow\n• Më jep 3 ide video për TikTok këtë javë\n\n🔎 Çdo mëngjes pas orës 8 ju dërgoj kërkimin e tregut (unaza, Pandora, sete, byzylykë). /kerko — kërkim i ri tani.\n🧾 /deklarova — pasi ta keni deklaruar tatimin në EDI (p.sh. /deklarova 292.25).\n\nMë shkruani normalisht, si në bisedë.\n/harro — nis bisedë të re";
 
 
 // ---------- Daily market research (rings, Pandora-style, sets, bracelets) ----------
@@ -65,7 +65,7 @@ async function taxReminders(db, orgId, token) {
       const eur = (n) => `${Number(n).toFixed(2).replace(".", ",")} €`;
       const left = 15 - D;
       notes.push([`tax:${year}:Q${q}:d${D}`, `🧾 Tatimi TM${q} ${year}: afati 15.${String(M).padStart(2, "0")}.${Y}${left ? ` (edhe ${left} ditë)` : " — SOT"}`,
-        `Formulari ${t.formCode} në EDI të ATK-së. Të ardhura (dërgesa të dorëzuara): ${eur(quarter.base)} → tatimi ${t.rate}%: ${eur(quarter.tax)}${quarter.base === 0 ? " (pa të ardhura: deklarata zero duhet dorëzuar gjithsesi)" : ""}.\nShifrat dhe Excel-i për kontabilistin: ROY OS → Kontabiliteti. Pas deklarimit shënojeni aty si "Deklaruar".`]);
+        `Formulari ${t.formCode} në EDI të ATK-së. Të ardhura nga tregtia (dërgesa të dorëzuara): ${eur(quarter.base)}\nTatimi ${t.rate}%: ${eur(quarter.tax)} + kontributi pensional: ${eur(quarter.pension ?? 0)} = ${eur(quarter.totalDue ?? quarter.tax)} për të paguar${quarter.base === 0 ? " (pa të ardhura: deklarata zero duhet dorëzuar gjithsesi)" : ""}.\nShifrat dhe Excel-i për kontabilistin: ROY OS → Kontabiliteti. Pas deklarimit shkruani /deklarova në grupin ROY AI (ose shënojeni te faqja).`]);
     }
   }
   for (const lvl of [80, 95, 100]) if (t.vatPct >= lvl) notes.push([`tax:${Y}:vat:${lvl}`, lvl >= 100 ? "⚠️ Kaluat kufirin e TVSH-së (30.000 €)" : `⚠️ Qarkullimi ${t.vatPct}% e kufirit të TVSH-së`,
@@ -74,6 +74,20 @@ async function taxReminders(db, orgId, token) {
     const { data: fresh } = await db.rpc("bring_notify", { p_org: orgId, p_key: k, p_title: title, p_body: body.slice(0, 1400), p_sev: "warning" });
     if (fresh) await tg("sendMessage", { chat_id: ops, text: `${title}\n${body}` });
   }
+}
+
+// "/deklarova [shuma]" in the ROY AI group: marks the quarter that is being declared now as declared today (and paid).
+async function markDeclared(db, orgId, token, text) {
+  const [Y, M] = localDay().split("-").map(Number);
+  const year = M <= 1 ? Y - 1 : Y, prevQ = M <= 1 ? 4 : Math.floor((M - 1) / 3);
+  const r = await fetch(`${APP}/api/accounting/summary?y=${year}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(60_000) }).catch(() => null);
+  const t = r?.ok ? await r.json().catch(() => null) : null; if (!t?.quarters) return "⚠️ Nuk i lexova tremujorët. Provoni sërish ose shënojeni te ROY OS → Kontabiliteti.";
+  const q = t.quarters.find((x) => x.q === prevQ && !x.declared) ?? t.quarters.filter((x) => x.due && !x.declared).pop();
+  if (!q) return "✅ Të gjithë tremujorët e mbyllur janë shënuar si të deklaruar.";
+  const m = text.match(/(\d+(?:[.,]\d{1,2})?)/); const paid = m ? Number(m[1].replace(",", ".")) : q.totalDue ?? q.tax;
+  const { error } = await db.rpc("set_tax_filing", { p_org: orgId, p_year: year, p_quarter: q.q, p_declared: localDay(), p_paid: paid, p_note: "Shënuar nga Telegram" });
+  if (error) return "⚠️ Nuk u ruajt: " + error.message;
+  return `✅ TM${q.q} ${year} u shënua si i deklaruar sot, paguar ${paid.toFixed(2).replace(".", ",")} €.${Math.abs(paid - (q.totalDue ?? q.tax)) > 0.01 ? `\nKujdes: sistemi kishte llogaritur ${(q.totalDue ?? q.tax).toFixed(2).replace(".", ",")} €. Kontrolloni me kontabilistin.` : ""}`;
 }
 
 async function main() {
@@ -111,6 +125,7 @@ async function main() {
       if (/^\/ai(@\w+)?$/i.test(text)) continue; // the link command, handled by the sync
       if (/^\/(start|ndihme|help)(@\w+)?$/i.test(text)) { await tg("sendMessage", { chat_id: chat, text: HELP }); continue; }
       if (/^\/kerko(@\w+)?$/i.test(text)) { await tg("sendMessage", { chat_id: chat, text: "🔎 Po bëj kërkimin e tregut për Kosovë dhe Shqipëri… rreth 1 minutë." }); const { data: { session } } = await db.auth.getSession(); if (!(await dailyResearch(db, session?.access_token, chat))) await tg("sendMessage", { chat_id: chat, text: "⚠️ Kërkimi nuk u krye. Provoni sërish pas pak." }); continue; }
+      if (/^\/deklarova(@\w+)?\b/i.test(text)) { const { data: { session } } = await db.auth.getSession(); await tg("sendMessage", { chat_id: chat, text: await markDeclared(db, orgId, session?.access_token, text.replace(/^\/deklarova(@\w+)?/i, "")) }); continue; }
       if (/^\/harro(@\w+)?$/i.test(text)) { history.delete(chat); await tg("sendMessage", { chat_id: chat, text: "🧹 U nis bisedë e re." }); continue; }
       const q = text.replace(/^\/(p|pyet|q)(@\w+)?\s*/i, "").replace(/^@\w+\s*/, "");
       if (!q) { await tg("sendMessage", { chat_id: chat, text: "Shkruani pyetjen pas /p, p.sh. /p sa shita sot?" }); continue; }
