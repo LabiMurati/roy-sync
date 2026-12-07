@@ -445,7 +445,7 @@ async function main() {
     // delivered: BringPlus' own delivery date if it shows one, else the moment we saw the parcel become delivered
     const prev = prevStatus.get(p.id);
     const deliveredRecent = p.deliveredDate ? p.deliveredDate >= since : recent && (p.status === "E dorëzuar" || (prev != null && !DONE.has(prev)));
-    if (DONE.has(p.status) && deliveredRecent) items.push([`bring:${p.id}:s:dorezuar`, `Dorëzuar: ${who}`, `${p.product} · ${p.total}€ u dorëzua te klienti.\n${/shqip|alban|maqed|macedon/i.test(p.country ?? "") ? `🧾 ${p.country}: nuk llogaritet për deklarim në Kosovë.` : `🧾 Për deklarim: ${eurTxt(p.total)} · tatimi ${taxRate}% ≈ ${eurTxt(Math.round(p.total * taxRate) / 100)}`}`, "info"]);
+    if (DONE.has(p.status) && deliveredRecent) items.push([`bring:${p.id}:s:dorezuar`, `Dorëzuar: ${who}`, `${p.product} · ${p.total}€ u dorëzua te klienti.\n${/shqip|alban|maqed|macedon/i.test(p.country ?? "") ? `🧾 ${p.country}: nuk llogaritet për deklarim në Kosovë.` : `🧾 Për deklarim: ${eurTxt(Math.max(0, p.total - (p.cost || 0)))} (pa postën ${eurTxt(p.cost || 0)}) · tatimi ${taxRate}% ≈ ${eurTxt(Math.round(Math.max(0, p.total - (p.cost || 0)) * taxRate) / 100)}`}`, "info"]);
     if (recent && /refuzuar/i.test(p.status)) items.push([`bring:${p.id}:s:refuzuar`, `Refuzuar: ${who}`, `Statusi: "${p.status}". ${p.product} · ${p.total}€. Telefoni: ${p.phone || "—"}.`, "critical"]);
     if (recent && p.status === "E kthyer") items.push([`bring:${p.id}:s:kthyer`, `Kthyer: ${who}`, "Dërgesa u kthye te ju sipas BringPlus. Kontrolloni porosinë.", "critical"]);
     // Every other BringPlus status change (në magazinë/depo, në shpërndarje, pickup, gati për likuidim, e likuiduar, ...):
