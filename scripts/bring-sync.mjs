@@ -480,6 +480,8 @@ async function main() {
   for (const n of removedNotes) await emit({ id: n[0] }, n);
   // Old info messages (new order, delivered…) count as read after 2 days, so the bell only shows what still matters.
   if (!DRY) { try { await db.from("notifications").update({ read_at: new Date().toISOString() }).eq("org_id", orgId).eq("severity", "info").is("read_at", null).lt("created_at", new Date(Date.now() - 2 * 864e5).toISOString()); } catch {} }
+  // Courier warnings older than 3 days are history (the parcel has moved on): count them as read so the bell stays meaningful.
+  if (!DRY) { try { await db.from("notifications").update({ read_at: new Date().toISOString() }).eq("org_id", orgId).eq("kind", "courier").is("read_at", null).lt("created_at", new Date(Date.now() - 3 * 864e5).toISOString()); } catch {} }
   // Evening summary on Telegram, once a day: the first sync (GitHub or Mac) after SUMMARY_HOUR sends it.
   const SUMMARY_HOUR = 21;
   const berlinHour = Number(new Date().toLocaleString("en-GB", { hour: "2-digit", hour12: false, timeZone: "Europe/Berlin" }));
