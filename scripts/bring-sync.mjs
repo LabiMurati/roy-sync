@@ -147,8 +147,10 @@ async function readPayouts() {
   try {
     const page = ctx.pages()[0] ?? (await ctx.newPage());
     await page.goto("https://bringplus-ks.com/merchant-payouts", { waitUntil: "domcontentloaded" });
-    try { await page.waitForSelector("tbody tr td", { timeout: 30000 }); }
-    catch { const t = (await page.evaluate(() => document.body.innerText).catch(() => "")).replace(/\s+/g, " ").slice(0, 300); throw new Error(`nuk u gjet tabela (${page.url()}) — faqja tregon: ${t}`); }
+    // BringPlus is sometimes slow ("Loading"): wait, and once reload before giving up
+    let ok = await page.waitForSelector("tbody tr td", { timeout: 45000 }).then(() => true, () => false);
+    if (!ok) { await page.reload({ waitUntil: "domcontentloaded" }).catch(() => {}); ok = await page.waitForSelector("tbody tr td", { timeout: 45000 }).then(() => true, () => false); }
+    if (!ok) { const t = (await page.evaluate(() => document.body.innerText).catch(() => "")).replace(/\s+/g, " ").slice(0, 300); throw new Error(`nuk u gjet tabela (${page.url()}) — faqja tregon: ${t}`); }
     await page.waitForTimeout(800);
     const rows = await page.$$eval("tbody tr", (trs) => trs.map((tr) => [...tr.querySelectorAll("td")].map((td) => (td.innerText ?? "").replace(/\s+/g, " ").trim())));
     // Tolerant reading: dates with "/" or ".", with or without seconds; amounts like "12,50 €", "€ 12.50", "12,50 EUR";
@@ -281,6 +283,10 @@ async function main() {
   const parcels = (await readParcels()).map(normalise);
   console.log(`BringPlus: ${parcels.length} dërgesa u lexuan.`);
   let payouts = [], payoutErr = ""; try { payouts = await readPayouts(); } catch (e) { payoutErr = e.message.split("\n")[0].slice(0, 200); console.log("Pagesat nuk u lexuan: " + payoutErr); }
+  // One slow page is not a problem: warn only when the payouts page has failed for more than 2 hours in a row.
+  const FAIL = "/tmp/roy-payout-fail";
+  if (!payoutErr) { try { rmSync(FAIL, { force: true }); } catch {} }
+  else { let since = Date.now(); try { since = Number(readFileSync(FAIL, "utf8")) || since; } catch { try { writeFileSync(FAIL, String(since)); } catch {} } if (Date.now() - since < 2 * 3600_000) payoutErr = ""; }
   const { email, pass } = await osCredentials();
   const db = createClient(url, anon, { auth: { persistSession: false } });
   const { error: le } = await db.auth.signInWithPassword({ email, password: pass });

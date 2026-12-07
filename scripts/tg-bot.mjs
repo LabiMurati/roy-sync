@@ -61,7 +61,7 @@ async function taxReminders(db, orgId, token) {
     const q = M === 1 ? 4 : (M - 1) / 3, year = M === 1 ? Y - 1 : Y;
     let quarter = t.quarters.find((x) => x.q === q);
     if (M === 1) { const r2 = await fetch(`${APP}/api/accounting/summary?y=${year}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(60_000) }).catch(() => null); const t2 = r2?.ok ? await r2.json().catch(() => null) : null; quarter = t2?.quarters?.find((x) => x.q === 4); }
-    if (quarter && !quarter.declared) {
+    if (quarter && quarter.due && !quarter.declared) {
       const eur = (n) => `${Number(n).toFixed(2).replace(".", ",")} €`;
       const left = 15 - D;
       notes.push([`tax:${year}:Q${q}:d${D}`, `🧾 Tatimi TM${q} ${year}: afati 15.${String(M).padStart(2, "0")}.${Y}${left ? ` (edhe ${left} ditë)` : " — SOT"}`,
