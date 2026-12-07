@@ -49,19 +49,47 @@ async function dailyResearch(db, token, chat) {
   return true;
 }
 
+// ---------- Tax reminders (Kosovo: quarterly declaration 1–15 of the month after each quarter) ----------
+async function taxReminders(db, orgId, token) {
+  const ops = CLOUD.kc?.tg_chat; if (!ops) return;
+  const day = localDay(); const [Y, M, D] = day.split("-").map(Number);
+  const r = await fetch(`${APP}/api/accounting/summary`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(60_000) }).catch(() => null);
+  const t = r?.ok ? await r.json().catch(() => null) : null; if (!t?.quarters) return;
+  const notes = [];
+  // the quarter that just ended is declared in Jan/Apr/Jul/Oct, days 1–15
+  if ([1, 4, 7, 10].includes(M) && [1, 8, 13, 15].includes(D)) {
+    const q = M === 1 ? 4 : (M - 1) / 3, year = M === 1 ? Y - 1 : Y;
+    let quarter = t.quarters.find((x) => x.q === q);
+    if (M === 1) { const r2 = await fetch(`${APP}/api/accounting/summary?y=${year}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(60_000) }).catch(() => null); const t2 = r2?.ok ? await r2.json().catch(() => null) : null; quarter = t2?.quarters?.find((x) => x.q === 4); }
+    if (quarter && !quarter.declared) {
+      const eur = (n) => `${Number(n).toFixed(2).replace(".", ",")} €`;
+      const left = 15 - D;
+      notes.push([`tax:${year}:Q${q}:d${D}`, `🧾 Tatimi TM${q} ${year}: afati 15.${String(M).padStart(2, "0")}.${Y}${left ? ` (edhe ${left} ditë)` : " — SOT"}`,
+        `Formulari ${t.formCode} në EDI të ATK-së. Të ardhura (dërgesa të dorëzuara): ${eur(quarter.base)} → tatimi ${t.rate}%: ${eur(quarter.tax)}${quarter.base === 0 ? " (pa të ardhura: deklarata zero duhet dorëzuar gjithsesi)" : ""}.\nShifrat dhe Excel-i për kontabilistin: ROY OS → Kontabiliteti. Pas deklarimit shënojeni aty si "Deklaruar".`]);
+    }
+  }
+  for (const lvl of [80, 95, 100]) if (t.vatPct >= lvl) notes.push([`tax:${Y}:vat:${lvl}`, lvl >= 100 ? "⚠️ Kaluat kufirin e TVSH-së (30.000 €)" : `⚠️ Qarkullimi ${t.vatPct}% e kufirit të TVSH-së`,
+    lvl >= 100 ? "Regjistrimi për TVSH është i detyrueshëm brenda 15 ditëve. Kontaktoni kontabilistin sot." : `Mbeten ${Number(t.vatLeft).toFixed(0)} € deri te 30.000 €, kur regjistrimi për TVSH bëhet i detyrueshëm (brenda 15 ditëve). Planifikojeni me kontabilistin.`]);
+  for (const [k, title, body] of notes) {
+    const { data: fresh } = await db.rpc("bring_notify", { p_org: orgId, p_key: k, p_title: title, p_body: body.slice(0, 1400), p_sev: "warning" });
+    if (fresh) await tg("sendMessage", { chat_id: ops, text: `${title}\n${body}` });
+  }
+}
+
 async function main() {
   if (!TOKEN || !EMAIL || !PASS) { console.log("ROY AI bot: mungon Telegram ose hyrja."); return; }
   const db = createClient(CLOUD.url, CLOUD.anon, { auth: { persistSession: false, autoRefreshToken: true } });
   const { error } = await db.auth.signInWithPassword({ email: EMAIL, password: PASS }); if (error) { console.log("ROY AI bot: hyrja dështoi."); return; }
   const { data: orgId } = await db.rpc("bootstrap_org");
   const end = Date.now() + MINUTES * 60_000;
-  let offset = 0, chat = null, lastChatCheck = 0, lastResearchCheck = 0, researchDay = ""; const history = new Map(); let answered = 0;
+  let offset = 0, chat = null, lastChatCheck = 0, lastResearchCheck = 0, researchDay = "", lastTaxCheck = 0; const history = new Map(); let answered = 0;
   console.log("ROY AI bot: aktiv.");
   while (Date.now() < end) {
     if (Date.now() - lastChatCheck > 5 * 60_000) { // the AI chat can be linked later by the sync (/ai)
       const { data: st } = await db.from("organization_settings").select("telegram_ai_chat").eq("org_id", orgId).maybeSingle();
       chat = st?.telegram_ai_chat || null; lastChatCheck = Date.now();
     }
+    if (Date.now() - lastTaxCheck > 3 * 3600_000 && localHour() >= 9) { lastTaxCheck = Date.now(); try { const { data: { session } } = await db.auth.getSession(); await taxReminders(db, orgId, session?.access_token); } catch (e) { console.log("ROY AI tatimet: kontrolli dështoi."); } }
     if (!chat) { await new Promise((r) => setTimeout(r, 60_000)); continue; }
     if (Date.now() - lastResearchCheck > 10 * 60_000 && localHour() >= 8 && researchDay !== localDay()) { // once a day, from 08:00
       lastResearchCheck = Date.now();
