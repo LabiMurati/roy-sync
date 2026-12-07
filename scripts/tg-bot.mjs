@@ -77,6 +77,16 @@ async function taxReminders(db, orgId, token) {
              `Udhëzuesi i plotë: ROY OS → Kontabiliteti.`].join("\n")]);
     }
   }
+  const eur2 = (n) => `${Number(n).toFixed(2).replace(".", ",")} €`;
+  const f = t.forecast;
+  // every Monday: what to put aside from last week's delivered orders
+  if (f && new Date(day + "T12:00:00Z").getUTCDay() === 1 && f.lastWeek?.orders > 0)
+    notes.push([`tax:reserve:${day}`, `💶 Kursimi për tatim: mbaj mënjanë ${eur2(f.lastWeek.reserve)}`,
+      `Javën e kaluar: ${f.lastWeek.orders} porosi të dorëzuara (${eur2(f.lastWeek.total)}).\nPër çdo porosi: tatim ${eur2(f.taxPerOrder)} + pension ${eur2(f.pensionPerOrder)} = ${eur2(f.reservePerOrder)}.\nKëto para i duhen deklaratës së ardhshme. Mos i prek.`]);
+  // once a month until set: no fiscal software = the biggest fine risk
+  if (!t.sef && D >= 1) notes.push([`tax:sef:${Y}-${M}`, "⚠️ Kuponi fiskal: s'ke ende softuer fiskal", "Çdo porosi kërkon kupon fiskal, edhe online. Mjafton një SEF i certifikuar nga ATK, në telefon ose kompjuter (pa arkë). Hapat: ROY OS → Kontabiliteti → Kontabilisti. Kur ta kesh, shkruaje emrin aty."]);
+  // VAT threshold coming within 60 days (forecast)
+  if (f?.vat && !f.vat.already) { const dd = Math.ceil((new Date(f.vat.date + "T12:00:00").getTime() - Date.now()) / 864e5); if (dd <= 60) notes.push([`tax:vatsoon:${f.vat.date.slice(0, 7)}`, `⚠️ TVSH: me këtë ritëm e kalon 30.000 € rreth ${f.vat.date.split("-").reverse().join(".")}`, `Edhe ~${dd} ditë. Pas kalimit duhet regjistrim për TVSH brenda 15 ditëve, dhe shitjet në Kosovë marrin 18% TVSH. Planifikoje tani: ROY OS → Kontabiliteti → Kontabilisti.`]); }
   for (const lvl of [80, 95, 100]) if (t.vatPct >= lvl) notes.push([`tax:${Y}:vat:${lvl}`, lvl >= 100 ? "⚠️ Kaluat kufirin e TVSH-së (30.000 €)" : `⚠️ Qarkullimi ${t.vatPct}% e kufirit të TVSH-së`,
     lvl >= 100 ? "Regjistrimi për TVSH është i detyrueshëm brenda 15 ditëve. Hapni ROY OS → Kontabiliteti dhe pyesni asistentin për hapat sot." : `Mbeten ${Number(t.vatLeft).toFixed(0)} € deri te 30.000 €, kur regjistrimi për TVSH bëhet i detyrueshëm (brenda 15 ditëve). Pyesni asistentin te ROY OS → Kontabiliteti si të përgatiteni.`]);
   for (const [k, title, body] of notes) {
