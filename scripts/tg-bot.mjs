@@ -11,7 +11,7 @@ const APP = (CLOUD.app || process.env.ROY_APP_URL || "https://roy-jewelry-os.ver
 const TOKEN = CLOUD.kc?.tg_token; const EMAIL = CLOUD.kc?.email; const PASS = EMAIL ? CLOUD.kc?.[EMAIL] : "";
 const tg = (method, body) => fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(65_000) }).then((r) => r.json()).catch(() => null);
 
-const HELP = "👋 Jam ROY AI. Më shkruani çdo pyetje për biznesin, p.sh.:\n• Sa shita sot / këtë javë?\n• Cili produkt po shitet më shumë?\n• Cili qytet refuzon më shumë?\n• Çfarë të reklamoj këtë javë dhe me sa para?\n• Më shkruaj një caption për Instagram për Unaze Bow\n• Më jep 3 ide video për TikTok këtë javë\n\n🔎 Çdo mëngjes pas orës 8 ju dërgoj kërkimin e tregut (unaza, Pandora, sete, byzylykë). /kerko — kërkim i ri tani.\n🧾 /deklarova — pasi ta keni deklaruar tatimin në EDI (p.sh. /deklarova 292.25).\n\nMë shkruani normalisht, si në bisedë.\n/harro — nis bisedë të re";
+const HELP = "👋 Jam ROY AI. Më shkruani çdo pyetje për biznesin, p.sh.:\n• Sa shita sot / këtë javë?\n• Cili produkt po shitet më shumë?\n• Cili qytet refuzon më shumë?\n• Çfarë të reklamoj këtë javë dhe me sa para?\n• Më shkruaj një caption për Instagram për Unaze Bow\n• Më jep 3 ide video për TikTok këtë javë\n\n🔎 Çdo mëngjes pas orës 8 ju dërgoj kërkimin e tregut (unaza, Pandora, sete, byzylykë). /kerko — kërkim i ri tani.\n🧾 /deklarova pasi ta dorëzosh deklaratën në EDI · /pagova pasi ta paguash fletëpagesën.\n\nMë shkruani normalisht, si në bisedë.\n/harro — nis bisedë të re";
 
 
 // ---------- Daily market research (rings, Pandora-style, sets, bracelets) ----------
@@ -61,11 +61,20 @@ async function taxReminders(db, orgId, token) {
     const q = M === 1 ? 4 : (M - 1) / 3, year = M === 1 ? Y - 1 : Y;
     let quarter = t.quarters.find((x) => x.q === q);
     if (M === 1) { const r2 = await fetch(`${APP}/api/accounting/summary?y=${year}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(60_000) }).catch(() => null); const t2 = r2?.ok ? await r2.json().catch(() => null) : null; quarter = t2?.quarters?.find((x) => x.q === 4); }
-    if (quarter && quarter.due && !quarter.declared) {
+    if (quarter && quarter.due && !(quarter.declared && (quarter.paid || !quarter.totalDue))) {
       const eur = (n) => `${Number(n).toFixed(2).replace(".", ",")} €`;
       const left = 15 - D;
       notes.push([`tax:${year}:Q${q}:d${D}`, `🧾 Tatimi TM${q} ${year}: afati 15.${String(M).padStart(2, "0")}.${Y}${left ? ` (edhe ${left} ditë)` : " — SOT"}`,
-        `Formulari ${t.formCode} në EDI të ATK-së. Të ardhura nga tregtia (dërgesa të dorëzuara): ${eur(quarter.base)}\nTatimi ${t.rate}%: ${eur(quarter.tax)} + kontributi pensional: ${eur(quarter.pension ?? 0)} = ${eur(quarter.totalDue ?? quarter.tax)} për të paguar${quarter.base === 0 ? " (pa të ardhura: deklarata zero duhet dorëzuar gjithsesi)" : ""}.\nHapat e plotë: ROY OS → Kontabiliteti (Asistenti). Pas deklarimit shkruani /deklarova në grupin ROY AI (ose shënojeni te faqja).`]);
+        quarter.declared
+          ? `✅ Deklarata është dorëzuar. Mbetet vetëm PAGESA:\n3️⃣ Paguaj ${eur(quarter.totalDue)} me fletëpagesën nga EDI (në çdo bankë ose e-banking) deri më 15.${String(M).padStart(2, "0")}.\nPastaj shkruaj /pagova këtu.`
+          : [`Bëje sot, zgjat ~15 minuta:`,
+             `1️⃣ Hyr në EDI (atk-ks.org → EDI).`,
+             `2️⃣ Deklaratat → Deklarimi i tatimeve → formulari ${t.formCode}, periudha TM${q}/${year}.`,
+             `   Te “Të ardhura nga tregtia” shkruaj: ${quarter.base.toFixed(2)}${quarter.base === 0 ? " (zero, por dorëzoje gjithsesi)" : ""}`,
+             `   EDI duhet të nxjerrë: tatim ${eur(quarter.tax)} + pension ${eur(quarter.pension ?? 0)}. Nëse del ndryshe, mos e dorëzo, më shkruaj këtu.`,
+             `   Dorëzo → shkruaj /deklarova këtu.`,
+             ...(quarter.totalDue ? [`3️⃣ Paguaj ${eur(quarter.totalDue)} me fletëpagesën nga EDI → shkruaj /pagova këtu.`] : []),
+             `Udhëzuesi i plotë: ROY OS → Kontabiliteti.`].join("\n")]);
     }
   }
   for (const lvl of [80, 95, 100]) if (t.vatPct >= lvl) notes.push([`tax:${Y}:vat:${lvl}`, lvl >= 100 ? "⚠️ Kaluat kufirin e TVSH-së (30.000 €)" : `⚠️ Qarkullimi ${t.vatPct}% e kufirit të TVSH-së`,
@@ -84,10 +93,27 @@ async function markDeclared(db, orgId, token, text) {
   const t = r?.ok ? await r.json().catch(() => null) : null; if (!t?.quarters) return "⚠️ Nuk i lexova tremujorët. Provoni sërish ose shënojeni te ROY OS → Kontabiliteti.";
   const q = t.quarters.find((x) => x.q === prevQ && !x.declared) ?? t.quarters.filter((x) => x.due && !x.declared).pop();
   if (!q) return "✅ Të gjithë tremujorët e mbyllur janë shënuar si të deklaruar.";
-  const m = text.match(/(\d+(?:[.,]\d{1,2})?)/); const paid = m ? Number(m[1].replace(",", ".")) : q.totalDue ?? q.tax;
-  const { error } = await db.rpc("set_tax_filing", { p_org: orgId, p_year: year, p_quarter: q.q, p_declared: localDay(), p_paid: paid, p_note: "Shënuar nga Telegram" });
+  const { error } = await db.rpc("mark_tax_step", { p_org: orgId, p_year: year, p_quarter: q.q, p_step: "declared", p_amount: null });
   if (error) return "⚠️ Nuk u ruajt: " + error.message;
-  return `✅ TM${q.q} ${year} u shënua si i deklaruar sot, paguar ${paid.toFixed(2).replace(".", ",")} €.${Math.abs(paid - (q.totalDue ?? q.tax)) > 0.01 ? `\nKujdes: sistemi kishte llogaritur ${(q.totalDue ?? q.tax).toFixed(2).replace(".", ",")} €. Kontrolloni shumën në EDI.` : ""}`;
+  return q.totalDue ? `✅ TM${q.q} ${year}: deklarata u shënua si e dorëzuar.\n👉 Hapi i fundit: paguaj ${q.totalDue.toFixed(2).replace(".", ",")} € me fletëpagesën nga EDI deri më ${q.deadline.split("-").reverse().join(".")}, pastaj shkruaj /pagova.` : `✅ TM${q.q} ${year} u mbyll (deklaratë zero, s'ka pagesë).`;
+}
+
+// "/pagova [shuma]": the payment of the declared quarter is done.
+async function markPaid(db, orgId, token, text) {
+  const [Y, M] = localDay().split("-").map(Number);
+  const years = M <= 3 ? [Y - 1, Y] : [Y];
+  let q = null, year = Y;
+  for (const yy of years) {
+    const r = await fetch(`${APP}/api/accounting/summary?y=${yy}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(60_000) }).catch(() => null);
+    const t = r?.ok ? await r.json().catch(() => null) : null;
+    const hit = t?.quarters?.find((x) => x.due && x.declared && !x.paid && x.totalDue > 0);
+    if (hit) { q = hit; year = yy; break; }
+  }
+  if (!q) return "ℹ️ Nuk gjeta asnjë tremujor të deklaruar që pret pagesë. Nëse s’e ke shënuar deklaratën, shkruaj fillimisht /deklarova.";
+  const m = text.match(/(\d+(?:[.,]\d{1,2})?)/); const paid = m ? Number(m[1].replace(",", ".")) : q.totalDue;
+  const { error } = await db.rpc("mark_tax_step", { p_org: orgId, p_year: year, p_quarter: q.q, p_step: "paid", p_amount: paid });
+  if (error) return "⚠️ Nuk u ruajt: " + error.message;
+  return `✅ TM${q.q} ${year} u mbyll: paguar ${paid.toFixed(2).replace(".", ",")} €. Ruaje dëshminë e pagesës bashkë me deklaratën.${Math.abs(paid - q.totalDue) > 0.01 ? `\nKujdes: sistemi kishte llogaritur ${q.totalDue.toFixed(2).replace(".", ",")} €. Kontrollo fletëpagesën.` : ""}`;
 }
 
 async function main() {
@@ -125,6 +151,7 @@ async function main() {
       if (/^\/ai(@\w+)?$/i.test(text)) continue; // the link command, handled by the sync
       if (/^\/(start|ndihme|help)(@\w+)?$/i.test(text)) { await tg("sendMessage", { chat_id: chat, text: HELP }); continue; }
       if (/^\/kerko(@\w+)?$/i.test(text)) { await tg("sendMessage", { chat_id: chat, text: "🔎 Po bëj kërkimin e tregut për Kosovë dhe Shqipëri… rreth 1 minutë." }); const { data: { session } } = await db.auth.getSession(); if (!(await dailyResearch(db, session?.access_token, chat))) await tg("sendMessage", { chat_id: chat, text: "⚠️ Kërkimi nuk u krye. Provoni sërish pas pak." }); continue; }
+      if (/^\/pagova(@\w+)?\b/i.test(text)) { const { data: { session } } = await db.auth.getSession(); await tg("sendMessage", { chat_id: chat, text: await markPaid(db, orgId, session?.access_token, text.replace(/^\/pagova(@\w+)?/i, "")) }); continue; }
       if (/^\/deklarova(@\w+)?\b/i.test(text)) { const { data: { session } } = await db.auth.getSession(); await tg("sendMessage", { chat_id: chat, text: await markDeclared(db, orgId, session?.access_token, text.replace(/^\/deklarova(@\w+)?/i, "")) }); continue; }
       if (/^\/harro(@\w+)?$/i.test(text)) { history.delete(chat); await tg("sendMessage", { chat_id: chat, text: "🧹 U nis bisedë e re." }); continue; }
       const q = text.replace(/^\/(p|pyet|q)(@\w+)?\s*/i, "").replace(/^@\w+\s*/, "");
