@@ -302,7 +302,9 @@ async function main() {
   try { const { data: st } = await db.from("organization_settings").select("telegram_ai_chat").eq("org_id", orgId).maybeSingle(); aiChat = st?.telegram_ai_chat || null; } catch {}
   if (!aiChat && !DRY) { try { aiChat = await linkAiChat(); } catch {} }
   // Tax rate for "how much to declare" on each delivered order (Kontabiliteti settings; Kosovo trade = 3%).
-  let taxRate = 3; try { const { data: tx } = await db.from("organization_settings").select("tax_rate").eq("org_id", orgId).maybeSingle(); if (tx?.tax_rate != null) taxRate = Number(tx.tax_rate); } catch {}
+  let taxRate = 3, taxStart = null; try { const { data: tx } = await db.from("organization_settings").select("tax_rate,tax_registered_on").eq("org_id", orgId).maybeSingle(); if (tx?.tax_rate != null) taxRate = Number(tx.tax_rate); taxStart = tx?.tax_registered_on ?? null; } catch {}
+  // orders placed before the start date are never declared (owner's choice), even if delivered later
+  const beforeStart = (p) => !!(taxStart && p.created && p.created.toISOString().slice(0, 10) < taxStart);
   const eurTxt = (v) => Number(v).toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " €";
   const tgAI = (text) => tgSend(text, aiChat || undefined);
   async function linkAiChat() {
@@ -445,7 +447,7 @@ async function main() {
     // delivered: BringPlus' own delivery date if it shows one, else the moment we saw the parcel become delivered
     const prev = prevStatus.get(p.id);
     const deliveredRecent = p.deliveredDate ? p.deliveredDate >= since : recent && (p.status === "E dorëzuar" || (prev != null && !DONE.has(prev)));
-    if (DONE.has(p.status) && deliveredRecent) items.push([`bring:${p.id}:s:dorezuar`, `Dorëzuar: ${who}`, `${p.product} · ${p.total}€ u dorëzua te klienti.\n🧾 Për deklarim: ${eurTxt(p.total)} (me postën, si në kupon) · tatimi ${taxRate}% ≈ ${eurTxt(Math.round(p.total * taxRate) / 100)}. Mos harro kuponin fiskal.`, "info"]);
+    if (DONE.has(p.status) && deliveredRecent) items.push([`bring:${p.id}:s:dorezuar`, `Dorëzuar: ${who}`, `${p.product} · ${p.total}€ u dorëzua te klienti.\n${beforeStart(p) ? `🧾 Porosi e bërë para ${taxStart.split("-").reverse().join(".")}: nuk llogaritet.` : `🧾 Për deklarim: ${eurTxt(p.total)} (me postën, si në kupon) · tatimi ${taxRate}% ≈ ${eurTxt(Math.round(p.total * taxRate) / 100)}. Mos harro kuponin fiskal.`}`, "info"]);
     if (recent && /refuzuar/i.test(p.status)) items.push([`bring:${p.id}:s:refuzuar`, `Refuzuar: ${who}`, `Statusi: "${p.status}". ${p.product} · ${p.total}€. Telefoni: ${p.phone || "—"}.`, "critical"]);
     if (recent && p.status === "E kthyer") items.push([`bring:${p.id}:s:kthyer`, `Kthyer: ${who}`, "Dërgesa u kthye te ju sipas BringPlus. Kontrolloni porosinë.", "critical"]);
     // Every other BringPlus status change (në magazinë/depo, në shpërndarje, pickup, gati për likuidim, e likuiduar, ...):
