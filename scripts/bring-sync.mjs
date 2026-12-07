@@ -318,7 +318,25 @@ async function main() {
   }
   const since = val("--since") ? toDate(val("--since")) : new Date(Date.now() - 3 * 864e5);
   const { data: prods } = await db.from("products").select("name,product_variants(id,archived)").eq("org_id", orgId).eq("archived", false).limit(2000);
-  const byName = new Map(); for (const p of prods ?? []) { const v = (p.product_variants ?? []).find((x) => !x.archived); if (v) byName.set(p.name.trim().toLowerCase(), v.id); }
+  // BringPlus product texts vary ("Unaza me dy zemra", "Unaze Bow 7", "Unaze bow - masa 8", "Unaze set 2x red"). Match them to the
+  // real products: saved aliases first (ROY OS → Stoku → Emrat nga BringPlus), then the same name ignoring case/accents, sizes,
+  // "me kuti …" and notes after " - ", then "2x …". Unknown texts never create new products any more: the order is kept,
+  // stock is not touched, and the owner is told once so he can link the name.
+  const normName = (t) => String(t ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\bunaza\b/g, "unaze").replace(/\s+/g, " ").trim();
+  const baseName = (t) => normName(t).replace(/\s+-\s+.*$/, "").replace(/\bmasa\s*\d+\b/g, "").replace(/\bme kuti\b.*$/, "").replace(/\s+\d{1,2}$/, "").replace(/\s+/g, " ").trim();
+  const byName = new Map(), productVariant = new Map();
+  for (const p of prods ?? []) { const v = (p.product_variants ?? []).find((x) => !x.archived); if (v) { byName.set(normName(p.name), v.id); productVariant.set(p.id, v.id); } }
+  const aliases = new Map();
+  try { const { data: al } = await db.from("product_aliases").select("alias,product_id,qty").eq("org_id", orgId); for (const a of al ?? []) aliases.set(normName(a.alias), { variant: a.product_id ? productVariant.get(a.product_id) ?? null : null, qty: a.qty || 1, known: true }); } catch {}
+  const resolveProduct = (text, depth = 0) => {
+    const n = normName(text), b = baseName(text);
+    const al = aliases.get(n) ?? aliases.get(b); if (al) return al;
+    const v = byName.get(n) ?? byName.get(b); if (v) return { variant: v, qty: 1, known: true };
+    const m = n.match(/^(\d)\s*x\s+(.+)$/) ?? n.match(/^(.+?)\s+(?:set\s+)?(\d)\s*x$/);
+    if (m && depth === 0) { const [k, rest] = /^\d/.test(m[1]) ? [Number(m[1]), m[2]] : [Number(m[2]), m[1].replace(/\bset\b/, "").trim()]; const r = resolveProduct(rest, 1); if (r?.variant) return { ...r, qty: r.qty * k }; }
+    return null;
+  };
+  const unknownNames = new Map();
   const out = { created: 0, updated: 0, skipped: 0, failed: [] }; const createdNow = new Set(); const seenAt = new Map(), prevStatus = new Map();
   async function returnOrder(orderId, status) {
     if (!["shipped", "delivered"].includes(status)) {
@@ -375,19 +393,12 @@ async function main() {
     if (!ex) {
       if (p.created && p.created < since) { out.skipped++; continue; }
       if (!p.name || !p.phone) { out.failed.push([p.id, "mungon emri ose telefoni"]); continue; }
-      const pkey = p.product.trim().toLowerCase(); let variant = byName.get(pkey);
-      console.log(`${DRY ? "[prova] " : ""}+ ${p.id}  ${p.name}  ${p.country}  ${p.total}€  ${p.product}${variant ? "" : " (produkt i ri — do të krijohet në Stok)"}  [${p.status}]`);
+      const match = resolveProduct(p.product); const variant = match?.variant ?? null, qty = match?.variant ? match.qty : 1;
+      console.log(`${DRY ? "[prova] " : ""}+ ${p.id}  ${p.name}  ${p.country}  ${p.total}€  ${p.product}${variant ? (qty > 1 ? ` (${qty} copë)` : "") : match ? " (pa stok)" : " (emër i panjohur — stoku nuk zbritet)"}  [${p.status}]`);
+      if (!match) unknownNames.set(normName(p.product), p.product.trim());
       if (DRY) { out.created++; createdNow.add(p.id); continue; }
-      if (!variant) {
-        const unit = Math.round(Math.max(0, p.total - p.cost) * 100) / 100;
-        const { data: np, error: pe } = await db.from("products").insert({ org_id: orgId, name: p.product.trim(), category: "Unaze", purchase_price: 0, selling_price: unit, reorder_point: 0 }).select("id").single();
-        if (pe || !np) { out.failed.push([p.id, "produkti nuk u krijua: " + (pe?.message ?? "")]); continue; }
-        const { data: nv, error: ve } = await db.from("product_variants").insert({ org_id: orgId, product_id: np.id, label: "Standard" }).select("id").single();
-        if (ve || !nv) { out.failed.push([p.id, "produkti u krijua pa variant: " + (ve?.message ?? "")]); continue; }
-        variant = nv.id; byName.set(pkey, variant);
-      }
       const { data, error } = await db.rpc("create_order", { p_org: orgId, p_order: { customer_name: p.name, phone: p.phone || "-", address: p.address || "-", city: p.city || "-", country: p.country, channel: "manual", status: "confirmed", courier: "BringPlus", tracking_number: p.id, courier_cost: p.cost, shipping_price: Math.min(p.cost, p.total), idempotency_key: key },
-        p_items: [{ ...(variant ? { variant_id: variant } : { product_name: p.product }), quantity: 1, unit_price: Math.round(Math.max(0, p.total - p.cost) * 100) / 100 }] });
+        p_items: [variant ? { variant_id: variant, quantity: qty, unit_price: Math.round((Math.max(0, p.total - p.cost) / qty) * 100) / 100 } : { product_name: p.product, quantity: 1, unit_price: Math.round(Math.max(0, p.total - p.cost) * 100) / 100 }] });
       if (error) { out.failed.push([p.id, error.message]); continue; } id = data; status = "confirmed"; if (!globalThis.__noBS) await setBring(id, p); out.created++; createdNow.add(p.id);
     }
     // move the order forward to match BringPlus (never backwards)
@@ -463,7 +474,10 @@ async function main() {
       : [`payout:${q.id}:${q.status}`, `Pagesë nga BringPlus (${q.id}): ${q.status}`, `${sum}.`, "info"];
     await emit({ id: "payout" + q.id }, msg);
   }
+  for (const [k, name] of unknownNames) removedNotes.push([`bring:unknown-product:${hash(k)}`, `Produkt i panjohur nga BringPlus: "${name}"`, "Porosia u regjistrua, por stoku nuk u zbrit sepse ky emër nuk lidhet me asnjë produkt. Lidheni një herë te ROY OS → Stoku → Emrat nga BringPlus dhe herët e tjera zbritet vetë.", "warning"]);
   for (const n of removedNotes) await emit({ id: n[0] }, n);
+  // Old info messages (new order, delivered…) count as read after 2 days, so the bell only shows what still matters.
+  if (!DRY) { try { await db.from("notifications").update({ read_at: new Date().toISOString() }).eq("org_id", orgId).eq("severity", "info").is("read_at", null).lt("created_at", new Date(Date.now() - 2 * 864e5).toISOString()); } catch {} }
   // Evening summary on Telegram, once a day: the first sync (GitHub or Mac) after SUMMARY_HOUR sends it.
   const SUMMARY_HOUR = 21;
   const berlinHour = Number(new Date().toLocaleString("en-GB", { hour: "2-digit", hour12: false, timeZone: "Europe/Berlin" }));
@@ -530,6 +544,24 @@ async function main() {
       return ["", `🧾 Tatimet TM${q.q} deri sot: për deklarim ${eurTxt(q.base)} → tatimi ${eurTxt(q.tax)} + pensioni ${eurTxt(q.pension)} = ${eurTxt(q.totalDue)} (vlerësim, afati ${d})`];
     } catch { return []; }
   }
+  // Daily self-check of the data: everything that would make stock, profit or taxes wrong, in plain words.
+  async function healthLines() {
+    const issues = [];
+    try {
+      const since = new Date(Date.now() - 30 * 864e5);
+      const unknown = new Set(parcels.filter((p) => p.created && p.created >= since && !resolveProduct(p.product)).map((p) => p.product.trim()));
+      if (unknown.size) issues.push(`${unknown.size} emra produktesh nga BringPlus s’njihen (stoku s’zbritet): ${[...unknown].slice(0, 3).join(", ")}${unknown.size > 3 ? "…" : ""} → ROY OS → Stoku`);
+      const { data: pr } = await db.from("products").select("name,purchase_price,selling_price").eq("org_id", orgId).eq("archived", false);
+      const noCost = (pr ?? []).filter((x) => !Number(x.purchase_price)), noPrice = (pr ?? []).filter((x) => !Number(x.selling_price));
+      if (noCost.length) issues.push(`${noCost.length} produkte pa çmim blerjeje (fitimi del më i lartë se realiteti): ${noCost.slice(0, 3).map((x) => x.name).join(", ")}${noCost.length > 3 ? "…" : ""}`);
+      if (noPrice.length) issues.push(`${noPrice.length} produkte pa çmim shitjeje: ${noPrice.map((x) => x.name).join(", ")}`);
+      const { count: zero } = await db.from("orders").select("id", { count: "exact", head: true }).eq("org_id", orgId).eq("total", 0).neq("status", "cancelled").gte("created_at", since.toISOString());
+      if (zero) issues.push(`${zero} porosi me shumë 0 € (nuk hyjnë në të ardhura/tatime) — kontrolloni te Porositë`);
+      const { data: neg } = await db.from("inventory_balances").select("on_hand,reserved").eq("org_id", orgId).or("on_hand.lt.0,available.lt.0");
+      if ((neg ?? []).length) issues.push(`${neg.length} produkte me stok negativ — numërojini te Stoku`);
+    } catch (e) { issues.push("kontrolli nuk u krye: " + String(e.message ?? e).slice(0, 80)); }
+    return ["", issues.length ? `🩺 Kontrolli i sistemit — ${issues.length} gjëra për t'u rregulluar:\n${issues.map((x) => "• " + x).join("\n")}` : "🩺 Kontrolli i sistemit: gjithçka në rregull ✅"];
+  }
   async function dailySummary(test) {
     const berlinDay = (d) => new Date(d).toLocaleDateString("sv-SE", { timeZone: "Europe/Berlin" });
     const localDay = (d) => d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` : ""; // BringPlus dates (no time)
@@ -564,6 +596,7 @@ async function main() {
       `💶 Te BringPlus (dorëzuara, ende pa u paguar): ${money(owedSum)} nga ${owed.length} dërgesa (afërsisht, pa postën)`,
       ...pending.map((q) => `   Pagesa ${q.id}: ${q.amount} · ${q.status}`),
       ...(await taxLines()),
+      ...(await healthLines()),
     ];
     const title = test ? `Përmbledhja e ditës (provë) · ${label}` : `Përmbledhja e ditës · ${label}`;
     const { data: isNew, error } = await db.rpc("bring_notify", { p_org: orgId, p_key: test ? `summary-test:${test}` : `summary:${today}`, p_title: title, p_body: lines.join("\n"), p_sev: "info" });
