@@ -65,11 +65,11 @@ async function taxReminders(db, orgId, token) {
       const eur = (n) => `${Number(n).toFixed(2).replace(".", ",")} €`;
       const left = 15 - D;
       notes.push([`tax:${year}:Q${q}:d${D}`, `🧾 Tatimi TM${q} ${year}: afati 15.${String(M).padStart(2, "0")}.${Y}${left ? ` (edhe ${left} ditë)` : " — SOT"}`,
-        `Formulari ${t.formCode} në EDI të ATK-së. Të ardhura nga tregtia (dërgesa të dorëzuara): ${eur(quarter.base)}\nTatimi ${t.rate}%: ${eur(quarter.tax)} + kontributi pensional: ${eur(quarter.pension ?? 0)} = ${eur(quarter.totalDue ?? quarter.tax)} për të paguar${quarter.base === 0 ? " (pa të ardhura: deklarata zero duhet dorëzuar gjithsesi)" : ""}.\nShifrat dhe Excel-i për kontabilistin: ROY OS → Kontabiliteti. Pas deklarimit shkruani /deklarova në grupin ROY AI (ose shënojeni te faqja).`]);
+        `Formulari ${t.formCode} në EDI të ATK-së. Të ardhura nga tregtia (dërgesa të dorëzuara): ${eur(quarter.base)}\nTatimi ${t.rate}%: ${eur(quarter.tax)} + kontributi pensional: ${eur(quarter.pension ?? 0)} = ${eur(quarter.totalDue ?? quarter.tax)} për të paguar${quarter.base === 0 ? " (pa të ardhura: deklarata zero duhet dorëzuar gjithsesi)" : ""}.\nHapat e plotë: ROY OS → Kontabiliteti (Asistenti). Pas deklarimit shkruani /deklarova në grupin ROY AI (ose shënojeni te faqja).`]);
     }
   }
   for (const lvl of [80, 95, 100]) if (t.vatPct >= lvl) notes.push([`tax:${Y}:vat:${lvl}`, lvl >= 100 ? "⚠️ Kaluat kufirin e TVSH-së (30.000 €)" : `⚠️ Qarkullimi ${t.vatPct}% e kufirit të TVSH-së`,
-    lvl >= 100 ? "Regjistrimi për TVSH është i detyrueshëm brenda 15 ditëve. Kontaktoni kontabilistin sot." : `Mbeten ${Number(t.vatLeft).toFixed(0)} € deri te 30.000 €, kur regjistrimi për TVSH bëhet i detyrueshëm (brenda 15 ditëve). Planifikojeni me kontabilistin.`]);
+    lvl >= 100 ? "Regjistrimi për TVSH është i detyrueshëm brenda 15 ditëve. Hapni ROY OS → Kontabiliteti dhe pyesni asistentin për hapat sot." : `Mbeten ${Number(t.vatLeft).toFixed(0)} € deri te 30.000 €, kur regjistrimi për TVSH bëhet i detyrueshëm (brenda 15 ditëve). Pyesni asistentin te ROY OS → Kontabiliteti si të përgatiteni.`]);
   for (const [k, title, body] of notes) {
     const { data: fresh } = await db.rpc("bring_notify", { p_org: orgId, p_key: k, p_title: title, p_body: body.slice(0, 1400), p_sev: "warning" });
     if (fresh) await tg("sendMessage", { chat_id: ops, text: `${title}\n${body}` });
@@ -87,7 +87,7 @@ async function markDeclared(db, orgId, token, text) {
   const m = text.match(/(\d+(?:[.,]\d{1,2})?)/); const paid = m ? Number(m[1].replace(",", ".")) : q.totalDue ?? q.tax;
   const { error } = await db.rpc("set_tax_filing", { p_org: orgId, p_year: year, p_quarter: q.q, p_declared: localDay(), p_paid: paid, p_note: "Shënuar nga Telegram" });
   if (error) return "⚠️ Nuk u ruajt: " + error.message;
-  return `✅ TM${q.q} ${year} u shënua si i deklaruar sot, paguar ${paid.toFixed(2).replace(".", ",")} €.${Math.abs(paid - (q.totalDue ?? q.tax)) > 0.01 ? `\nKujdes: sistemi kishte llogaritur ${(q.totalDue ?? q.tax).toFixed(2).replace(".", ",")} €. Kontrolloni me kontabilistin.` : ""}`;
+  return `✅ TM${q.q} ${year} u shënua si i deklaruar sot, paguar ${paid.toFixed(2).replace(".", ",")} €.${Math.abs(paid - (q.totalDue ?? q.tax)) > 0.01 ? `\nKujdes: sistemi kishte llogaritur ${(q.totalDue ?? q.tax).toFixed(2).replace(".", ",")} €. Kontrolloni shumën në EDI.` : ""}`;
 }
 
 async function main() {
