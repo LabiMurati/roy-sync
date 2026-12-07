@@ -301,6 +301,9 @@ async function main() {
   let aiChat = null;
   try { const { data: st } = await db.from("organization_settings").select("telegram_ai_chat").eq("org_id", orgId).maybeSingle(); aiChat = st?.telegram_ai_chat || null; } catch {}
   if (!aiChat && !DRY) { try { aiChat = await linkAiChat(); } catch {} }
+  // Tax rate for "how much to declare" on each delivered order (Kontabiliteti settings; Kosovo trade = 3%).
+  let taxRate = 3; try { const { data: tx } = await db.from("organization_settings").select("tax_rate").eq("org_id", orgId).maybeSingle(); if (tx?.tax_rate != null) taxRate = Number(tx.tax_rate); } catch {}
+  const eurTxt = (v) => Number(v).toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " €";
   const tgAI = (text) => tgSend(text, aiChat || undefined);
   async function linkAiChat() {
     const token = kc("tg_token"), ops = kc("tg_chat"); if (!token) return null;
@@ -431,7 +434,7 @@ async function main() {
     // delivered: BringPlus' own delivery date if it shows one, else the moment we saw the parcel become delivered
     const prev = prevStatus.get(p.id);
     const deliveredRecent = p.deliveredDate ? p.deliveredDate >= since : recent && (p.status === "E dorëzuar" || (prev != null && !DONE.has(prev)));
-    if (DONE.has(p.status) && deliveredRecent) items.push([`bring:${p.id}:s:dorezuar`, `Dorëzuar: ${who}`, `${p.product} · ${p.total}€ u dorëzua te klienti.`, "info"]);
+    if (DONE.has(p.status) && deliveredRecent) items.push([`bring:${p.id}:s:dorezuar`, `Dorëzuar: ${who}`, `${p.product} · ${p.total}€ u dorëzua te klienti.\n🧾 Për deklarim: ${eurTxt(p.total)} · tatimi ${taxRate}% ≈ ${eurTxt(Math.round(p.total * taxRate) / 100)}`, "info"]);
     if (recent && /refuzuar/i.test(p.status)) items.push([`bring:${p.id}:s:refuzuar`, `Refuzuar: ${who}`, `Statusi: "${p.status}". ${p.product} · ${p.total}€. Telefoni: ${p.phone || "—"}.`, "critical"]);
     if (recent && p.status === "E kthyer") items.push([`bring:${p.id}:s:kthyer`, `Kthyer: ${who}`, "Dërgesa u kthye te ju sipas BringPlus. Kontrolloni porosinë.", "critical"]);
     // Every other BringPlus status change (në magazinë/depo, në shpërndarje, pickup, gati për likuidim, e likuiduar, ...):
@@ -515,6 +518,18 @@ async function main() {
     if (error) throw new Error(error.message);
     if (isNew) { await tgAI(`🧠 ${title}\n\n${j.text}`); console.log("Përmbledhja: këshilla e javës u dërgua."); }
   }
+  // Running total of the current quarter for the evening summary (same numbers as ROY OS → Kontabiliteti).
+  async function taxLines() {
+    try {
+      const { data: { session } } = await db.auth.getSession(); if (!session) return [];
+      const app = (CLOUD?.app || process.env.ROY_APP_URL || "https://roy-jewelry-os.vercel.app").replace(/\/$/, "");
+      const r = await fetch(`${app}/api/accounting/summary`, { headers: { Authorization: `Bearer ${session.access_token}` }, signal: AbortSignal.timeout(60_000) });
+      const t = r.ok ? await r.json() : null; if (!t?.quarters?.length) return [];
+      const m = Number(new Date().toLocaleDateString("en-GB", { month: "numeric", timeZone: "Europe/Berlin" })); const q = t.quarters.find((x) => x.q === Math.ceil(m / 3)); if (!q) return [];
+      const d = q.deadline.split("-").reverse().join(".");
+      return ["", `🧾 Tatimet TM${q.q} deri sot: për deklarim ${eurTxt(q.base)} → tatimi ${eurTxt(q.tax)} + pensioni ${eurTxt(q.pension)} = ${eurTxt(q.totalDue)} (vlerësim, afati ${d})`];
+    } catch { return []; }
+  }
   async function dailySummary(test) {
     const berlinDay = (d) => new Date(d).toLocaleDateString("sv-SE", { timeZone: "Europe/Berlin" });
     const localDay = (d) => d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` : ""; // BringPlus dates (no time)
@@ -548,6 +563,7 @@ async function main() {
       "",
       `💶 Te BringPlus (dorëzuara, ende pa u paguar): ${money(owedSum)} nga ${owed.length} dërgesa (afërsisht, pa postën)`,
       ...pending.map((q) => `   Pagesa ${q.id}: ${q.amount} · ${q.status}`),
+      ...(await taxLines()),
     ];
     const title = test ? `Përmbledhja e ditës (provë) · ${label}` : `Përmbledhja e ditës · ${label}`;
     const { data: isNew, error } = await db.rpc("bring_notify", { p_org: orgId, p_key: test ? `summary-test:${test}` : `summary:${today}`, p_title: title, p_body: lines.join("\n"), p_sev: "info" });
