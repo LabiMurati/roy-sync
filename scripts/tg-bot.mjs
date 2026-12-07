@@ -11,7 +11,7 @@ const APP = (CLOUD.app || process.env.ROY_APP_URL || "https://roy-jewelry-os.ver
 const TOKEN = CLOUD.kc?.tg_token; const EMAIL = CLOUD.kc?.email; const PASS = EMAIL ? CLOUD.kc?.[EMAIL] : "";
 const tg = (method, body) => fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(65_000) }).then((r) => r.json()).catch(() => null);
 
-const HELP = "👋 Jam ROY AI. Më shkruani çdo pyetje për biznesin, p.sh.:\n• Sa shita sot / këtë javë?\n• Cili produkt po shitet më shumë?\n• Cili qytet refuzon më shumë?\n• Çfarë të reklamoj këtë javë dhe me sa para?\n• Më shkruaj një caption për Instagram për Unaze Bow\n• Më jep 3 ide video për TikTok këtë javë\n\n🔎 Çdo mëngjes pas orës 8 ju dërgoj kërkimin e tregut (unaza, Pandora, sete, byzylykë). /kerko — kërkim i ri tani.\n🧾 /deklarova pasi ta dorëzosh deklaratën në EDI · /pagova pasi ta paguash fletëpagesën.\n\nMë shkruani normalisht, si në bisedë.\n/harro — nis bisedë të re";
+const HELP = "👋 Jam ROY AI. Më shkruani çdo pyetje për biznesin, p.sh.:\n• Sa shita sot / këtë javë?\n• Cili produkt po shitet më shumë?\n• Cili qytet refuzon më shumë?\n• Çfarë të reklamoj këtë javë dhe me sa para?\n• Më shkruaj një caption për Instagram për Unaze Bow\n• Më jep 3 ide video për TikTok këtë javë\n\n🔎 Çdo mëngjes pas orës 8 ju dërgoj kërkimin e tregut (unaza, Pandora, sete, byzylykë). /kerko — kërkim i ri tani.\n🧾 /deklarova pasi ta dorëzosh deklaratën në EDI · /pagova pasi ta paguash fletëpagesën · /kontrollo — Kontabilisti AI kontrollon gjithçka tani.\n\nMë shkruani normalisht, si në bisedë.\n/harro — nis bisedë të re";
 
 
 // ---------- Daily market research (rings, Pandora-style, sets, bracelets) ----------
@@ -95,6 +95,21 @@ async function taxReminders(db, orgId, token) {
   }
 }
 
+// Kontabilisti AI: once a day after 08:30 it checks the whole accounting (stored for the page). Telegram only when something
+// needs action, plus a short "all fine" every Monday.
+let auditDay = "";
+async function dailyAudit(db, orgId, token, force = false) {
+  const ops = CLOUD.kc?.tg_chat; const day = localDay();
+  if (!force && (auditDay === day || localHour() < 8)) return null;
+  const { data: fresh } = force ? { data: true } : await db.rpc("bring_notify", { p_org: orgId, p_key: `tax:audit:${day}`, p_title: "Kontabilisti AI", p_body: "Kontrolli ditor i kontabilitetit.", p_sev: "info" });
+  auditDay = day; if (!fresh) return null;
+  const r = await fetch(`${APP}/api/accounting/audit`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(70_000) }).catch(() => null);
+  const a = r?.ok ? await r.json().catch(() => null) : null; if (!a?.text) return force ? "⚠️ Kontrolli nuk u krye. Provo sërish pas pak." : null;
+  const monday = new Date(day + "T12:00:00Z").getUTCDay() === 1;
+  if (!force && ops && (a.status !== "ok" || monday)) await tg("sendMessage", { chat_id: ops, text: a.text });
+  return a.text;
+}
+
 // "/deklarova [shuma]" in the ROY AI group: marks the quarter that is being declared now as declared today (and paid).
 async function markDeclared(db, orgId, token, text) {
   const [Y, M] = localDay().split("-").map(Number);
@@ -139,6 +154,7 @@ async function main() {
       const { data: st } = await db.from("organization_settings").select("telegram_ai_chat").eq("org_id", orgId).maybeSingle();
       chat = st?.telegram_ai_chat || null; lastChatCheck = Date.now();
     }
+    try { const { data: { session } } = await db.auth.getSession(); await dailyAudit(db, orgId, session?.access_token); } catch { console.log("ROY AI: kontrolli i kontabilitetit dështoi."); }
     if (Date.now() - lastTaxCheck > 3 * 3600_000 && localHour() >= 9) { lastTaxCheck = Date.now(); try { const { data: { session } } = await db.auth.getSession(); await taxReminders(db, orgId, session?.access_token); } catch (e) { console.log("ROY AI tatimet: kontrolli dështoi."); } }
     if (!chat) { await new Promise((r) => setTimeout(r, 60_000)); continue; }
     if (Date.now() - lastResearchCheck > 10 * 60_000 && localHour() >= 8 && researchDay !== localDay()) { // once a day, from 08:00
@@ -161,6 +177,7 @@ async function main() {
       if (/^\/ai(@\w+)?$/i.test(text)) continue; // the link command, handled by the sync
       if (/^\/(start|ndihme|help)(@\w+)?$/i.test(text)) { await tg("sendMessage", { chat_id: chat, text: HELP }); continue; }
       if (/^\/kerko(@\w+)?$/i.test(text)) { await tg("sendMessage", { chat_id: chat, text: "🔎 Po bëj kërkimin e tregut për Kosovë dhe Shqipëri… rreth 1 minutë." }); const { data: { session } } = await db.auth.getSession(); if (!(await dailyResearch(db, session?.access_token, chat))) await tg("sendMessage", { chat_id: chat, text: "⚠️ Kërkimi nuk u krye. Provoni sërish pas pak." }); continue; }
+      if (/^\/kontrollo(@\w+)?\b/i.test(text)) { const { data: { session } } = await db.auth.getSession(); await tg("sendMessage", { chat_id: chat, text: (await dailyAudit(db, orgId, session?.access_token, true)) ?? "⚠️ Kontrolli nuk u krye." }); continue; }
       if (/^\/pagova(@\w+)?\b/i.test(text)) { const { data: { session } } = await db.auth.getSession(); await tg("sendMessage", { chat_id: chat, text: await markPaid(db, orgId, session?.access_token, text.replace(/^\/pagova(@\w+)?/i, "")) }); continue; }
       if (/^\/deklarova(@\w+)?\b/i.test(text)) { const { data: { session } } = await db.auth.getSession(); await tg("sendMessage", { chat_id: chat, text: await markDeclared(db, orgId, session?.access_token, text.replace(/^\/deklarova(@\w+)?/i, "")) }); continue; }
       if (/^\/harro(@\w+)?$/i.test(text)) { history.delete(chat); await tg("sendMessage", { chat_id: chat, text: "🧹 U nis bisedë e re." }); continue; }
