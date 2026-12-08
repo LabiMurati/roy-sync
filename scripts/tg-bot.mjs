@@ -110,6 +110,15 @@ async function dailyAudit(db, orgId, token, force = false) {
   return a.text;
 }
 
+// Customers who don't answer the courier: ROY OS sends the one message itself (Facebook, inside 24 h) or we get one alert with the chat link.
+// Logs stay without names (the workflow log is public).
+async function noAnswer(token) {
+  const ops = CLOUD.kc?.tg_chat; if (!ops || !token) return;
+  const r = await fetch(`${APP}/api/social/auto`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(70_000) }).catch(() => null);
+  const a = r?.ok ? await r.json().catch(() => null) : null;
+  if (a?.text) { await tg("sendMessage", { chat_id: ops, text: a.text, disable_web_page_preview: true }); console.log(`ROY AI: klientë pa përgjigje: ${a.sent ?? 0} dërguar, ${a.alerts ?? 0} njoftime.`); }
+}
+
 // "/deklarova [shuma]" in the ROY AI group: marks the quarter that is being declared now as declared today (and paid).
 async function markDeclared(db, orgId, token, text) {
   const [Y, M] = localDay().split("-").map(Number);
@@ -147,13 +156,14 @@ async function main() {
   const { error } = await db.auth.signInWithPassword({ email: EMAIL, password: PASS }); if (error) { console.log("ROY AI bot: hyrja dështoi."); return; }
   const { data: orgId } = await db.rpc("bootstrap_org");
   const end = Date.now() + MINUTES * 60_000;
-  let offset = 0, chat = null, lastChatCheck = 0, lastResearchCheck = 0, researchDay = "", lastTaxCheck = 0; const history = new Map(); let answered = 0;
+  let lastNoAnswer = 0; let offset = 0, chat = null, lastChatCheck = 0, lastResearchCheck = 0, researchDay = "", lastTaxCheck = 0; const history = new Map(); let answered = 0;
   console.log("ROY AI bot: aktiv.");
   while (Date.now() < end) {
     if (Date.now() - lastChatCheck > 5 * 60_000) { // the AI chat can be linked later by the sync (/ai)
       const { data: st } = await db.from("organization_settings").select("telegram_ai_chat").eq("org_id", orgId).maybeSingle();
       chat = st?.telegram_ai_chat || null; lastChatCheck = Date.now();
     }
+    if (Date.now() - lastNoAnswer > 10 * 60_000) { lastNoAnswer = Date.now(); try { const { data: { session } } = await db.auth.getSession(); await noAnswer(session?.access_token); } catch { console.log("ROY AI: kontrolli i klientëve pa përgjigje dështoi."); } }
     try { const { data: { session } } = await db.auth.getSession(); await dailyAudit(db, orgId, session?.access_token); } catch { console.log("ROY AI: kontrolli i kontabilitetit dështoi."); }
     if (Date.now() - lastTaxCheck > 3 * 3600_000 && localHour() >= 9) { lastTaxCheck = Date.now(); try { const { data: { session } } = await db.auth.getSession(); await taxReminders(db, orgId, session?.access_token); } catch (e) { console.log("ROY AI tatimet: kontrolli dështoi."); } }
     if (!chat) { await new Promise((r) => setTimeout(r, 60_000)); continue; }
