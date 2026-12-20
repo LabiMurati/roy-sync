@@ -116,7 +116,19 @@ async function noAnswer(token) {
   const ops = CLOUD.kc?.tg_chat; if (!ops || !token) return;
   const r = await fetch(`${APP}/api/social/auto`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(70_000) }).catch(() => null);
   const a = r?.ok ? await r.json().catch(() => null) : null;
-  if (a?.text) { await tg("sendMessage", { chat_id: ops, text: a.text, disable_web_page_preview: true }); console.log(`ROY AI: klientë pa përgjigje: ${a.sent ?? 0} dërguar, ${a.alerts ?? 0} njoftime.`); }
+  const esc = (t) => String(t ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  if (a?.cards?.length) {
+    for (const c of a.cards) {
+      const html = [`📵 <b>Nuk i përgjigjet postierit</b>`, "", `👤 ${esc(c.customer)}${c.city ? ` · ${esc(c.city)}` : ""}`, ...(c.phone ? [`📞 ${esc(c.phone)}`] : []), ...(c.courier ? [`🗨️ ${esc(c.courier)}`] : []),
+        `📍 Biseda: <b>${esc(c.where)}</b>${c.platform === "tiktok" ? " (nuk u gjet në Facebook/Instagram)" : c.sure ? " ✓ e gjetur me numrin e telefonit" : " (e gjetur me emrin, kontrollojeni)"}`,
+        ...(c.platform === "tiktok" || !c.exact ? [`🔎 Kërkoni në chat: ${esc(c.customer)}`] : []),
+        "", "👇 Prekni mesazhin për ta kopjuar, pastaj butonin dhe Send:", `<code>${esc(c.text)}</code>`].join("\n");
+      const r1 = await tg("sendMessage", { chat_id: ops, text: html, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: [[{ text: `💬 Hap bisedën në ${c.where}`, url: c.link }]] } });
+      if (!r1?.ok) await tg("sendMessage", { chat_id: ops, text: html, parse_mode: "HTML", disable_web_page_preview: true });
+      await new Promise((r) => setTimeout(r, 1100));
+    }
+    console.log(`ROY AI: klientë pa përgjigje: ${a.alerts ?? 0} njoftime.`);
+  } else if (a?.text) { await tg("sendMessage", { chat_id: ops, text: a.text, disable_web_page_preview: true }); console.log(`ROY AI: klientë pa përgjigje: ${a.sent ?? 0} dërguar, ${a.alerts ?? 0} njoftime.`); }
 }
 
 // "/deklarova [shuma]" in the ROY AI group: marks the quarter that is being declared now as declared today (and paid).
