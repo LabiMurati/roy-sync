@@ -315,6 +315,9 @@ async function main() {
   let aiChat = null;
   try { const { data: st } = await db.from("organization_settings").select("telegram_ai_chat").eq("org_id", orgId).maybeSingle(); aiChat = st?.telegram_ai_chat || null; } catch {}
   if (!aiChat && !DRY) { try { aiChat = await linkAiChat(); } catch {} }
+  // Separate Telegram group for NEW ORDERS (own notification sound on the phone). Linked by writing /porosi in that group
+  // (the ROY AI bot on GitHub saves it). Not linked yet: new orders go to the work chat, with sound.
+  let ordersChat = null; try { const { data: oc } = await db.from("notifications").select("body").eq("org_id", orgId).like("dedupe_key", "tgchat:orders:%").order("created_at", { ascending: false }).limit(1); ordersChat = oc?.[0]?.body?.trim() || null; } catch {}
   // Tax rate for "how much to declare" on each delivered order (Kontabiliteti settings; Kosovo trade = 3%).
   let taxRate = 3, taxStart = null; try { const { data: tx } = await db.from("organization_settings").select("tax_rate,tax_registered_on").eq("org_id", orgId).maybeSingle(); if (tx?.tax_rate != null) taxRate = Number(tx.tax_rate); taxStart = tx?.tax_registered_on ?? null; } catch {}
   // orders placed before the start date are never declared (owner's choice), even if delivered later
@@ -469,6 +472,8 @@ async function main() {
     const got = []; for (const it of items) if ((await emit(p, it)) && it[4] && !it[4].raw) got.push(it[4]);
     if (!got.length) return;
     // only "new order" / ordinary status change: goes into one grouped, silent message
+    const isNew = got.find((g) => g.o === 5);
+    if (isNew && got.every((g) => g.o >= 5)) { toPhone.push({ t: parcelCard(p, [isNew]), chat: ordersChat }); return; } // new order: own chat, with sound
     if (got.every((g) => g.o >= 5)) { routine.push({ p, g: got.find((g) => g.o === 6) ?? got[0] }); return; }
     toPhone.push({ t: parcelCard(p, got), silent: got.every((g) => g.o >= 4) }); // delivered: silent; problems: with sound
   }
@@ -676,7 +681,7 @@ async function main() {
     const list = rows.slice(0, 40).map((p) => `• ${esc(cap(p.name) || "—")}${p.city ? ` · ${esc(cap(p.city))}` : ""} — ${esc(first(p.product))}${p.total != null ? ` · ${esc(eurTxt(p.total))}` : ""}`);
     toPhone.push({ t: `${i} <b>${esc(head)} · ${rows.length}</b>\n\n${list.join("\n")}${rows.length > 40 ? `\n… edhe ${rows.length - 40} te ROY OS` : ""}`, silent: true });
   }
-  for (const m of toPhone.slice(0, CAP)) { await tgSend(m.t, undefined, true, !!m.silent); await pause(1100); }
+  for (const m of toPhone.slice(0, CAP)) { await tgSend(m.t, m.chat || undefined, true, !!m.silent); await pause(1100); }
   if (toPhone.length > CAP) await tgSend(`ℹ️ Edhe ${toPhone.length - CAP} njoftime të tjera i gjeni te ROY OS → Njoftimet.`, undefined, false, true);
   if (!DRY) await heartbeat(db, orgId, true, `${parcels.length} dërgesa · ${out.created} të reja · ${out.updated} statuse`);
   console.log(`\nPërfundoi${DRY ? " (provë, asgjë nuk u ndryshua)" : ""}: ${out.created} të reja, ${out.updated} statuse të përditësuara, ${out.skipped} të anashkaluara.`);

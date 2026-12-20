@@ -182,6 +182,17 @@ async function main() {
       offset = up.update_id + 1;
       const m = up.message;
       if (m?.migrate_from_chat_id && String(m.migrate_from_chat_id) === String(chat)) { chat = String(m.chat.id); await db.rpc("set_telegram_ai_chat", { p_org: orgId, p_chat: chat }); continue; } // group became a supergroup
+      // "/porosi" written in another group: that group becomes the NEW ORDERS chat (own notification sound). The sync reads it.
+      const linkTxt = (m?.text || "").trim();
+      if (m && !m.from?.is_bot && /^\/porosi(@\w+)?$/i.test(linkTxt) && String(m.chat?.id) !== String(chat) && String(m.chat?.id) !== String(CLOUD.kc?.tg_chat ?? "")) {
+        const id = String(m.chat.id);
+        const { data: isNew } = await db.rpc("bring_notify", { p_org: orgId, p_key: `tgchat:orders:${id}`, p_title: "Grupi i porosive të reja u lidh në Telegram", p_body: id, p_sev: "info" });
+        try { await db.from("notifications").update({ read_at: new Date().toISOString() }).eq("org_id", orgId).eq("dedupe_key", `tgchat:orders:${id}`); } catch {}
+        await tg("sendMessage", { chat_id: id, text: isNew === false ? "✅ Ky grup është tashmë i lidhur për porositë e reja." : "✅ Ky grup u lidh për POROSITË E REJA të Roy Jewelry.\nKëtu do të vijë çdo porosi e re nga BringPlus. Vendosni një zile të veçantë për këtë chat te Telegram → Notifications → Sound." });
+        continue;
+      }
+      // the orders group became a supergroup: keep it linked under its new id
+      if (m?.migrate_from_chat_id) { const { data: oc } = await db.from("notifications").select("id").eq("org_id", orgId).eq("dedupe_key", `tgchat:orders:${m.migrate_from_chat_id}`).limit(1); if (oc?.length) { await db.rpc("bring_notify", { p_org: orgId, p_key: `tgchat:orders:${m.chat.id}`, p_title: "Grupi i porosive të reja u lidh në Telegram", p_body: String(m.chat.id), p_sev: "info" }); try { await db.from("notifications").update({ read_at: new Date().toISOString() }).eq("org_id", orgId).like("dedupe_key", "tgchat:orders:%"); } catch {} continue; } }
       if (!m || String(m.chat?.id) !== String(chat) || m.from?.is_bot) continue;
       const text = (m.text || m.caption || "").trim(); if (!text) continue;
       if (/^\/ai(@\w+)?$/i.test(text)) continue; // the link command, handled by the sync
