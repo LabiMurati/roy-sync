@@ -117,11 +117,20 @@ async function noAnswer(token) {
   const r = await fetch(`${APP}/api/social/auto`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(70_000) }).catch(() => null);
   const a = r?.ok ? await r.json().catch(() => null) : null;
   const esc = (t) => String(t ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  if (a?.cards?.length && CLOUD.tt?.length) { // TikTok: find the customer's chat by the phone number written in it (read only)
+    try { const want = a.cards.filter((c) => !c.sure);
+      if (want.length) { const { spawnSync } = await import("node:child_process");
+        const r = spawnSync(process.execPath, [new URL("./tiktok-inbox.mjs", import.meta.url).pathname, "--find"], { input: JSON.stringify(want.map((c, i) => ({ key: i, name: c.customer, phone: c.phone }))), timeout: 170_000, encoding: "utf8", env: process.env });
+        for (const x of JSON.parse(String(r.stdout || "[]").trim().split("\n").pop() || "[]")) { const c = want[x.key]; if (!c || !x.user) continue; if (c.platform !== "tiktok" && x.by !== "phone") continue;
+          Object.assign(c, { platform: "tiktok", where: "TikTok", link: `https://www.tiktok.com/${x.user}`, exact: true, sure: x.by === "phone", tiktokUser: x.user, nick: x.nick || "" }); } }
+    } catch { console.log("ROY AI: kërkimi në TikTok dështoi."); }
+  }
   if (a?.cards?.length) {
     for (const c of a.cards) {
       const html = [`📵 <b>Nuk i përgjigjet postierit</b>`, "", `👤 ${esc(c.customer)}${c.city ? ` · ${esc(c.city)}` : ""}`, ...(c.phone ? [`📞 ${esc(c.phone)}`] : []), ...(c.courier ? [`🗨️ ${esc(c.courier)}`] : []),
-        `📍 Biseda: <b>${esc(c.where)}</b>${c.platform === "tiktok" ? " (nuk u gjet në Facebook/Instagram)" : c.sure ? " ✓ e gjetur me numrin e telefonit" : " (e gjetur me emrin, kontrollojeni)"}`,
-        ...(c.platform === "tiktok" || !c.exact ? [`🔎 Kërkoni në chat: ${esc(c.customer)}`] : []),
+        `📍 Biseda: <b>${esc(c.where)}</b>${c.tiktokUser ? ` ${esc(c.tiktokUser)}${c.nick && c.nick !== c.tiktokUser ? ` (${esc(c.nick)})` : ""}` : ""}${c.platform === "tiktok" && !c.tiktokUser ? " (nuk u gjet as në TikTok, as në Facebook/Instagram)" : c.sure ? " ✓ e gjetur me numrin e telefonit" : " (e gjetur me emrin, kontrollojeni)"}`,
+        ...(!c.exact ? [`🔎 Kërkoni në chat: ${esc(c.customer)}`] : []),
+        ...(c.tiktokUser ? ["ℹ️ Butoni hap profilin në TikTok: shtypni “Message”."] : []),
         "", "👇 Prekni mesazhin për ta kopjuar, pastaj butonin dhe Send:", `<code>${esc(c.text)}</code>`].join("\n");
       const r1 = await tg("sendMessage", { chat_id: ops, text: html, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: [[{ text: `💬 Hap bisedën në ${c.where}`, url: c.link }]] } });
       if (!r1?.ok) await tg("sendMessage", { chat_id: ops, text: html, parse_mode: "HTML", disable_web_page_preview: true });
