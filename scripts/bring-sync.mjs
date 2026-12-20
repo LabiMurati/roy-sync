@@ -442,7 +442,7 @@ async function main() {
       const canCancel = ["confirmed", "pending_confirmation", "processing", "packed", "draft", "cancelled"].includes(o.status);
       console.log(`${DRY ? "[prova] " : ""}- ${id} ${o.customer_name}: fshirë te BringPlus${canCancel ? " -> fshihet edhe këtu" : " (e dërguar/dorëzuar, nuk fshihet vetë)"}`);
       if (canCancel && !DRY) { const { error } = await db.rpc("bring_delete_order", { p_order: o.id }); if (error) { out.failed.push([id, "fshirja: " + error.message]); continue; } out.updated++; }
-      removedNotes.push([`bring:${id}:deleted`, `Fshirë te BringPlus: ${id} · ${o.customer_name}`, canCancel ? "Porosia u fshi edhe te ROY OS (stoku u lirua)." : `Porosia është "${o.status}" te ROY OS, prandaj nuk u fshi vetë. Kontrolloni.`, "warning"]);
+      removedNotes.push([`bring:${id}:deleted`, `Fshirë te BringPlus: ${id} · ${o.customer_name}`, canCancel ? "Porosia u fshi edhe te ROY OS (stoku u lirua)." : `Porosia është "${o.status}" te ROY OS, prandaj nuk u fshi vetë. Kontrolloni.`, "warning", ...(canCancel ? [{ skip: true }] : [])]);
     }
   }
   // Alerts: courier comments and problem statuses become notifications (bell + Njoftimet page). Each message is sent once.
@@ -453,7 +453,7 @@ async function main() {
     if (DRY) { console.log(`[prova] ! ${title} — ${body}`); return; }
     const { data: fresh, error } = await db.rpc("bring_notify", { p_org: orgId, p_key: k, p_title: title, p_body: body, p_sev: sev });
     if (error) { out.failed.push([p.id, "njoftimi: " + error.message]); return; }
-    if (fresh) { alerts++; if (!ph) toPhone.push({ t: `🔔 <b>${esc(title)}</b>\n${esc(body)}` }); else if (ph.raw) toPhone.push({ t: ph.raw }); return true; }
+    if (fresh) { alerts++; if (ph?.skip) return true; if (!ph) toPhone.push({ t: `🔔 <b>${esc(title)}</b>\n${esc(body)}` }); else if (ph.raw) toPhone.push({ t: ph.raw }); return true; }
     return false;
   }
   // All new alerts of one parcel in this run go out as ONE message: what happened, who, what, phone, parcel number.
@@ -474,7 +474,7 @@ async function main() {
     // only "new order" / ordinary status change: goes into one grouped, silent message
     const isNew = got.find((g) => g.o === 5);
     if (isNew && got.every((g) => g.o >= 5)) { toPhone.push({ t: parcelCard(p, [isNew]), chat: ordersChat }); return; } // new order: own chat, with sound
-    if (got.every((g) => g.o >= 5)) { routine.push({ p, g: got.find((g) => g.o === 6) ?? got[0] }); return; }
+    if (got.every((g) => g.o >= 5)) return; // ordinary status change: not sent to the phone
     toPhone.push({ t: parcelCard(p, got), silent: got.every((g) => g.o >= 4) }); // delivered: silent; problems: with sound
   }
   for (const p of parcels) {
@@ -518,7 +518,7 @@ async function main() {
       : [`payout:${q.id}:${q.status}`, `Pagesë nga BringPlus (${q.id}): ${q.status}`, `${sum}.`, "info", { raw: card }];
     await emit({ id: "payout" + q.id }, msg);
   }
-  for (const [k, name] of unknownNames) removedNotes.push([`bring:unknown-product:${hash(k)}`, `Produkt i panjohur nga BringPlus: "${name}"`, "Porosia u regjistrua, por stoku nuk u zbrit sepse ky emër nuk lidhet me asnjë produkt. Lidheni një herë te ROY OS → Stoku → Emrat nga BringPlus dhe herët e tjera zbritet vetë.", "warning"]);
+  for (const [k, name] of unknownNames) removedNotes.push([`bring:unknown-product:${hash(k)}`, `Produkt i panjohur nga BringPlus: "${name}"`, "Porosia u regjistrua, por stoku nuk u zbrit sepse ky emër nuk lidhet me asnjë produkt. Lidheni një herë te ROY OS → Stoku → Emrat nga BringPlus dhe herët e tjera zbritet vetë.", "warning", { skip: true }]);
   for (const n of removedNotes) await emit({ id: n[0] }, n);
   // Old info messages (new order, delivered…) count as read after 2 days, so the bell only shows what still matters.
   if (!DRY) { try { await db.from("notifications").update({ read_at: new Date().toISOString() }).eq("org_id", orgId).eq("severity", "info").is("read_at", null).lt("created_at", new Date(Date.now() - 2 * 864e5).toISOString()); } catch {} }
@@ -628,7 +628,7 @@ async function main() {
       const { data: neg } = await db.from("inventory_balances").select("on_hand,reserved").eq("org_id", orgId).or("on_hand.lt.0,available.lt.0");
       if ((neg ?? []).length) issues.push(`${neg.length} produkte me stok negativ — numërojini te Stoku`);
     } catch (e) { issues.push("kontrolli nuk u krye: " + String(e.message ?? e).slice(0, 80)); }
-    return ["", issues.length ? `🩺 Kontrolli i sistemit — ${issues.length} gjëra për t'u rregulluar:\n${issues.map((x) => "• " + x).join("\n")}` : "🩺 Kontrolli i sistemit: gjithçka në rregull ✅"];
+    return ["", issues.length ? `🩺 Kontrolli i sistemit: ${issues.length} gjëra për t’u rregulluar te ROY OS (Stoku / Produktet)` : "🩺 Kontrolli i sistemit: gjithçka në rregull ✅"];
   }
   async function dailySummary(test) {
     const berlinDay = (d) => new Date(d).toLocaleDateString("sv-SE", { timeZone: "Europe/Berlin" });
