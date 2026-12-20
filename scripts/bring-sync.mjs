@@ -40,15 +40,15 @@ function env() {
 const kc = (acct) => { if (CLOUD) return CLOUD.kc?.[acct] ?? ""; try { return execFileSync("security", ["find-generic-password", "-a", acct, "-s", KEYCHAIN, "-w"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim(); } catch { return ""; } };
 const kcSet = (acct, v) => spawnSync("security", ["add-generic-password", "-U", "-a", acct, "-s", KEYCHAIN, "-w", v], { stdio: "ignore" }).status === 0;
 /** Sends to the work chat by default; pass a chat id to send elsewhere (the AI chat). */
-async function tgSend(text, toChat, html = false) {
+async function tgSend(text, toChat, html = false, silent = false) {
   const token = kc("tg_token"), chat = toChat || kc("tg_chat"); if (!token || !chat) return false;
   // Telegram refuses bursts (HTTP 429 "Too Many Requests"); before, such a message was lost for good. Now it waits and retries.
   for (let i = 0; i < 5; i++) {
     try {
-      const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: chat, text: text.slice(0, 3500), disable_web_page_preview: true, ...(html ? { parse_mode: "HTML" } : {}) }), signal: AbortSignal.timeout(20_000) });
+      const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: chat, text: text.slice(0, 3500), disable_web_page_preview: true, ...(html ? { parse_mode: "HTML" } : {}), ...(silent ? { disable_notification: true } : {}) }), signal: AbortSignal.timeout(20_000) });
       if (r.ok) return true;
       const j = await r.json().catch(() => ({}));
-      if (html && r.status === 400) return tgSend(text.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"), toChat, false); // markup refused: send it plain
+      if (html && r.status === 400) return tgSend(text.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"), toChat, false, silent); // markup refused: send it plain
       if (r.status !== 429 && r.status < 500) { console.log(`Kujdes: Telegram e refuzoi mesazhin (${r.status}): ${j.description ?? ""}`); return false; }
       await new Promise((res) => setTimeout(res, ((j.parameters?.retry_after ?? 3) + 1) * 1000));
     } catch { await new Promise((res) => setTimeout(res, 3000)); }
@@ -57,6 +57,14 @@ async function tgSend(text, toChat, html = false) {
   return false;
 }
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Bot profile texts in Telegram (description + short description). */
+async function botProfile() {
+  const token = kc("tg_token"); if (!token) return false;
+  const call = (m, b) => fetch(`https://api.telegram.org/bot${token}/${m}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b), signal: AbortSignal.timeout(20_000) }).then((r) => r.json()).then((j) => !!j.ok).catch(() => false);
+  const a = await call("setMyDescription", { description: "💍 Roy Jewelry – asistenti i biznesit.\n\nKëtu vijnë njoftimet për porositë, dërgesat me BringPlus, pagesat, lista e mëngjesit dhe përmbledhja e ditës." });
+  const b = await call("setMyShortDescription", { short_description: "💍 Roy Jewelry · porositë, dërgesat dhe pagesat në një vend" });
+  return a && b;
+}
 // Telegram message formatting: escape for HTML, names "Agim Retkoceri" (not "agim retkoceri"), first letter capital.
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const cap = (s) => String(s ?? "").trim().replace(/\s+/g, " ").toLocaleLowerCase("sq").replace(/(^|[\s\-'’.(])(\p{L})/gu, (m, a, b) => a + b.toLocaleUpperCase("sq"));
@@ -437,12 +445,12 @@ async function main() {
   // Alerts: courier comments and problem statuses become notifications (bell + Njoftimet page). Each message is sent once.
   const DONE = new Set(["E dorëzuar", "E likuiduar", "Gati për likuidim"]);
   const hash = (t) => createHash("md5").update(t).digest("hex").slice(0, 10);
-  let alerts = 0; const toPhone = [];
+  let alerts = 0; const toPhone = [], routine = [];
   async function emit(p, [k, title, body, sev, ph]) {
     if (DRY) { console.log(`[prova] ! ${title} — ${body}`); return; }
     const { data: fresh, error } = await db.rpc("bring_notify", { p_org: orgId, p_key: k, p_title: title, p_body: body, p_sev: sev });
     if (error) { out.failed.push([p.id, "njoftimi: " + error.message]); return; }
-    if (fresh) { alerts++; if (!ph) toPhone.push(`🔔 <b>${esc(title)}</b>\n${esc(body)}`); else if (ph.raw) toPhone.push(ph.raw); return true; }
+    if (fresh) { alerts++; if (!ph) toPhone.push({ t: `🔔 <b>${esc(title)}</b>\n${esc(body)}` }); else if (ph.raw) toPhone.push({ t: ph.raw }); return true; }
     return false;
   }
   // All new alerts of one parcel in this run go out as ONE message: what happened, who, what, phone, parcel number.
@@ -459,7 +467,10 @@ async function main() {
   }
   async function emitAll(p, items) {
     const got = []; for (const it of items) if ((await emit(p, it)) && it[4] && !it[4].raw) got.push(it[4]);
-    if (got.length) toPhone.push(parcelCard(p, got));
+    if (!got.length) return;
+    // only "new order" / ordinary status change: goes into one grouped, silent message
+    if (got.every((g) => g.o >= 5)) { routine.push({ p, g: got.find((g) => g.o === 6) ?? got[0] }); return; }
+    toPhone.push({ t: parcelCard(p, got), silent: got.every((g) => g.o >= 4) }); // delivered: silent; problems: with sound
   }
   for (const p of parcels) {
     const who = `${p.id} · ${cap(p.name)}${p.city ? ", " + cap(p.city) : ""}`;
@@ -514,6 +525,28 @@ async function main() {
   let testKey = ""; try { testKey = readFileSync(new URL("../summary-test.txt", import.meta.url), "utf8").trim().slice(0, 40); } catch {}
   if (!DRY && (berlinHour >= SUMMARY_HOUR || testKey)) {
     try { await dailySummary(testKey && berlinHour < SUMMARY_HOUR ? testKey : ""); } catch (e) { console.log("Kujdes: përmbledhja e ditës dështoi: " + e.message); }
+  }
+  // Morning to-do list on Telegram, once a day from 09:00: whom to call today and what is on the way.
+  if (!DRY && berlinHour >= 9 && berlinHour <= 12) { try { await morningList(); } catch (e) { console.log("Kujdes: lista e mëngjesit dështoi: " + e.message); } }
+  // Telegram bot profile texts, set once.
+  if (!DRY) { try { const { data: bp } = await db.from("notifications").select("id").eq("org_id", orgId).eq("dedupe_key", "botprofile:v1").limit(1); if (!bp?.length && (await botProfile())) await db.rpc("bring_notify", { p_org: orgId, p_key: "botprofile:v1", p_title: "Profili i botit në Telegram u përditësua", p_body: "U vendos përshkrimi i botit Roy Jewelry.", p_sev: "info" }); } catch {} }
+  async function morningList() {
+    const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Berlin" });
+    const { data: done } = await db.from("notifications").select("id").eq("org_id", orgId).eq("dedupe_key", `morning:${today}`).limit(1);
+    if (done?.length) return;
+    const call = parcels.filter((p) => p.status === "Problematike" || p.status === "Për refuzim" || (p.status === "Në shpërndarje" && p.comment));
+    const n = (st) => parcels.filter((p) => p.status === st).length;
+    const row = (p) => `• <b>${esc(cap(p.name) || "—")}</b>${p.city ? ` · ${esc(cap(p.city))}` : ""} — ${esc(p.status)}${p.phone ? `\n   📞 ${esc(p.phone)}` : ""}${p.comment ? `\n   🗨️ ${esc(first(p.comment))}` : ""}`;
+    const pend = payouts.filter((q) => q.status && !/pranuar/i.test(q.status));
+    const label = new Date().toLocaleDateString("sq-AL", { weekday: "long", day: "numeric", month: "long", timeZone: "Europe/Berlin" });
+    const text = [`☀️ <b>Mirëmëngjes! Lista e sotme · ${esc(label)}</b>`, "",
+      call.length ? `📞 <b>Për t’u telefonuar (${call.length})</b>\n${call.slice(0, 20).map(row).join("\n")}${call.length > 20 ? `\n… edhe ${call.length - 20} te ROY OS` : ""}` : "📞 Sot nuk keni klientë për t’u telefonuar ✅",
+      "", `🚚 Në shpërndarje: ${n("Në shpërndarje")}`, `🏬 Në magazinë: ${n("Në magazinë")}`, `📝 Të regjistruara: ${n("E regjistruar")}`,
+      ...(pend.length ? ["", `💶 Pagesa në pritje: ${pend.map((q) => `${esc(q.amount)} (${esc(q.status)})`).join(", ")}`] : [])].join("\n");
+    const plain = text.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+    const { data: isNew, error } = await db.rpc("bring_notify", { p_org: orgId, p_key: `morning:${today}`, p_title: `Lista e mëngjesit · ${label}`, p_body: plain.slice(0, 1500), p_sev: "info" });
+    if (error) throw new Error(error.message);
+    if (isNew) { await tgSend(text, undefined, true); console.log("Përmbledhja: lista e mëngjesit u dërgua."); }
   }
   // Weekly AI advice: every Monday after 08:00, once a week. The AI runs inside ROY OS (Vercel holds the Gemini key);
   // the sync only asks for it with the owner's own session and forwards it to Telegram.
@@ -636,8 +669,15 @@ async function main() {
   if (alerts) console.log(`${alerts} njoftime të reja u shtuan te ROY OS.`);
   // paced sending (Telegram allows ~1 message/second per chat); the cap only protects against a flood after a long outage
   const CAP = 25;
-  for (const t of toPhone.slice(0, CAP)) { await tgSend(t, undefined, true); await pause(1100); }
-  if (toPhone.length > CAP) await tgSend(`ℹ️ Edhe ${toPhone.length - CAP} njoftime të tjera i gjeni te ROY OS → Njoftimet.`);
+  const groups = new Map();
+  for (const { p, g } of routine) { if (!groups.has(g.l)) groups.set(g.l, { i: g.i, rows: [] }); groups.get(g.l).rows.push(p); }
+  for (const [l, { i, rows }] of groups) {
+    const head = l === "Porosi e re" ? (rows.length > 1 ? "Porosi të reja" : "Porosi e re") : l;
+    const list = rows.slice(0, 40).map((p) => `• ${esc(cap(p.name) || "—")}${p.city ? ` · ${esc(cap(p.city))}` : ""} — ${esc(first(p.product))}${p.total != null ? ` · ${esc(eurTxt(p.total))}` : ""}`);
+    toPhone.push({ t: `${i} <b>${esc(head)} · ${rows.length}</b>\n\n${list.join("\n")}${rows.length > 40 ? `\n… edhe ${rows.length - 40} te ROY OS` : ""}`, silent: true });
+  }
+  for (const m of toPhone.slice(0, CAP)) { await tgSend(m.t, undefined, true, !!m.silent); await pause(1100); }
+  if (toPhone.length > CAP) await tgSend(`ℹ️ Edhe ${toPhone.length - CAP} njoftime të tjera i gjeni te ROY OS → Njoftimet.`, undefined, false, true);
   if (!DRY) await heartbeat(db, orgId, true, `${parcels.length} dërgesa · ${out.created} të reja · ${out.updated} statuse`);
   console.log(`\nPërfundoi${DRY ? " (provë, asgjë nuk u ndryshua)" : ""}: ${out.created} të reja, ${out.updated} statuse të përditësuara, ${out.skipped} të anashkaluara.`);
   if (out.failed.length) console.log("Probleme:", out.failed.map(([i, w]) => `${i}: ${w}`).join("; "));
