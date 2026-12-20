@@ -175,7 +175,8 @@ async function main() {
       const { data: st } = await db.from("organization_settings").select("telegram_ai_chat").eq("org_id", orgId).maybeSingle();
       chat = st?.telegram_ai_chat || null; lastChatCheck = Date.now();
     }
-    if (Date.now() - lastNoAnswer > 10 * 60_000) { lastNoAnswer = Date.now(); try { const { data: { session } } = await db.auth.getSession(); await noAnswer(session?.access_token); } catch { console.log("ROY AI: kontrolli i klientëve pa përgjigje dështoi."); } }
+    if (Date.now() - lastNoAnswer > 10 * 60_000) { lastNoAnswer = Date.now(); try { const { data: mac } = await db.from("sync_runs").select("last_ok_at").eq("org_id", orgId).eq("source", "Mac").maybeSingle(); // the Mac also looks the customer up in TikTok: it sends these while it is on
+      if (!mac?.last_ok_at || Date.now() - new Date(mac.last_ok_at).getTime() > 20 * 60_000) { const { data: { session } } = await db.auth.getSession(); await noAnswer(session?.access_token); } } catch { console.log("ROY AI: kontrolli i klientëve pa përgjigje dështoi."); } }
     try { const { data: { session } } = await db.auth.getSession(); await dailyAudit(db, orgId, session?.access_token); } catch { console.log("ROY AI: kontrolli i kontabilitetit dështoi."); }
     if (Date.now() - lastTaxCheck > 3 * 3600_000 && localHour() >= 9) { lastTaxCheck = Date.now(); try { const { data: { session } } = await db.auth.getSession(); await taxReminders(db, orgId, session?.access_token); } catch (e) { console.log("ROY AI tatimet: kontrolli dështoi."); } }
     if (!chat) { await new Promise((r) => setTimeout(r, 60_000)); continue; }
