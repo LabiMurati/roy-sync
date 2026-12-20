@@ -40,14 +40,15 @@ function env() {
 const kc = (acct) => { if (CLOUD) return CLOUD.kc?.[acct] ?? ""; try { return execFileSync("security", ["find-generic-password", "-a", acct, "-s", KEYCHAIN, "-w"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim(); } catch { return ""; } };
 const kcSet = (acct, v) => spawnSync("security", ["add-generic-password", "-U", "-a", acct, "-s", KEYCHAIN, "-w", v], { stdio: "ignore" }).status === 0;
 /** Sends to the work chat by default; pass a chat id to send elsewhere (the AI chat). */
-async function tgSend(text, toChat) {
+async function tgSend(text, toChat, html = false) {
   const token = kc("tg_token"), chat = toChat || kc("tg_chat"); if (!token || !chat) return false;
   // Telegram refuses bursts (HTTP 429 "Too Many Requests"); before, such a message was lost for good. Now it waits and retries.
   for (let i = 0; i < 5; i++) {
     try {
-      const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: chat, text: text.slice(0, 3500) }), signal: AbortSignal.timeout(20_000) });
+      const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: chat, text: text.slice(0, 3500), disable_web_page_preview: true, ...(html ? { parse_mode: "HTML" } : {}) }), signal: AbortSignal.timeout(20_000) });
       if (r.ok) return true;
       const j = await r.json().catch(() => ({}));
+      if (html && r.status === 400) return tgSend(text.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"), toChat, false); // markup refused: send it plain
       if (r.status !== 429 && r.status < 500) { console.log(`Kujdes: Telegram e refuzoi mesazhin (${r.status}): ${j.description ?? ""}`); return false; }
       await new Promise((res) => setTimeout(res, ((j.parameters?.retry_after ?? 3) + 1) * 1000));
     } catch { await new Promise((res) => setTimeout(res, 3000)); }
@@ -56,6 +57,11 @@ async function tgSend(text, toChat) {
   return false;
 }
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+// Telegram message formatting: escape for HTML, names "Agim Retkoceri" (not "agim retkoceri"), first letter capital.
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const cap = (s) => String(s ?? "").trim().replace(/\s+/g, " ").toLocaleLowerCase("sq").replace(/(^|[\s\-'’.(])(\p{L})/gu, (m, a, b) => a + b.toLocaleUpperCase("sq"));
+const first = (s) => { const t = String(s ?? "").trim().replace(/\s+/g, " "); return t ? t[0].toLocaleUpperCase("sq") + t.slice(1) : t; };
+const STATUS_ICON = (st) => /shpërndarje/i.test(st) ? "🚚" : /magazin|depo/i.test(st) ? "🏬" : /pickup/i.test(st) ? "📍" : /regjistruar/i.test(st) ? "📝" : "🔄";
 async function setupTelegram() {
   console.log("1) Te Telegram hapni @BotFather, shkruani /newbot dhe ndiqni hapat. Ai ju jep një çelës (token).\n2) Hapni botin e ri dhe shtypni START (ose shkruani 'hi').\n");
   const token = (await ask("Ngjitni çelësin e botit këtu (nuk shfaqet): ", true)).trim();
@@ -432,39 +438,58 @@ async function main() {
   const DONE = new Set(["E dorëzuar", "E likuiduar", "Gati për likuidim"]);
   const hash = (t) => createHash("md5").update(t).digest("hex").slice(0, 10);
   let alerts = 0; const toPhone = [];
-  async function emit(p, [k, title, body, sev]) {
+  async function emit(p, [k, title, body, sev, ph]) {
     if (DRY) { console.log(`[prova] ! ${title} — ${body}`); return; }
     const { data: fresh, error } = await db.rpc("bring_notify", { p_org: orgId, p_key: k, p_title: title, p_body: body, p_sev: sev });
     if (error) { out.failed.push([p.id, "njoftimi: " + error.message]); return; }
-    if (fresh) { alerts++; toPhone.push(`${title}\n${body}`); }
+    if (fresh) { alerts++; if (!ph) toPhone.push(`🔔 <b>${esc(title)}</b>\n${esc(body)}`); else if (ph.raw) toPhone.push(ph.raw); return true; }
+    return false;
+  }
+  // All new alerts of one parcel in this run go out as ONE message: what happened, who, what, phone, parcel number.
+  function parcelCard(p, got) {
+    got.sort((a, b) => a.o - b.o);
+    const where = [cap(p.city), p.country && !/kosov/i.test(p.country) ? p.country : ""].filter(Boolean).join(", ");
+    const lines = [`${got[0].i} <b>${esc(got.map((g) => g.l).join(" · "))}</b>`, "",
+      `👤 ${esc(cap(p.name) || "—")}${where ? ` · ${esc(where)}` : ""}`,
+      ...(p.product ? [`💍 ${esc(first(p.product))}${p.total != null ? ` · ${esc(eurTxt(p.total))}` : ""}`] : []),
+      ...got.flatMap((g) => (g.x ?? []).map(esc)),
+      ...(got.some((g) => g.tel) && p.phone ? [`📞 ${esc(p.phone)}`] : []),
+      `📦 Nr. ${esc(p.id)}`];
+    return lines.join("\n");
+  }
+  async function emitAll(p, items) {
+    const got = []; for (const it of items) if ((await emit(p, it)) && it[4] && !it[4].raw) got.push(it[4]);
+    if (got.length) toPhone.push(parcelCard(p, got));
   }
   for (const p of parcels) {
-    const who = `${p.id} · ${p.name}${p.city ? ", " + p.city : ""}`;
+    const who = `${p.id} · ${cap(p.name)}${p.city ? ", " + cap(p.city) : ""}`;
     const items = [];
     const at = p.statusDate ?? seenAt.get(p.id) ?? null;
     const recent = !!at && at >= since;
-    if (createdNow.has(p.id)) items.push([`bring:${p.id}:new`, `Porosi e re: ${who}`, `${p.product} · ${p.total}€ · ${p.country}. U regjistrua te ROY OS.`, "info"]);
+    if (createdNow.has(p.id)) items.push([`bring:${p.id}:new`, `Porosi e re: ${who}`, `${p.product} · ${p.total}€ · ${p.country}. U regjistrua te ROY OS.`, "info", { o: 5, i: "🆕", l: "Porosi e re" }]);
     // delivered: BringPlus' own delivery date if it shows one, else the moment we saw the parcel become delivered
     const prev = prevStatus.get(p.id);
     const deliveredRecent = p.deliveredDate ? p.deliveredDate >= since : recent && (p.status === "E dorëzuar" || (prev != null && !DONE.has(prev)));
-    if (DONE.has(p.status) && deliveredRecent) items.push([`bring:${p.id}:s:dorezuar`, `Dorëzuar: ${who}`, `${p.product} · ${p.total}€ u dorëzua te klienti.\n${beforeStart(p) ? `🧾 Porosi e bërë para ${taxStart.split("-").reverse().join(".")}: nuk llogaritet.` : `🧾 Për deklarim: ${eurTxt(p.total)} (me postën, si në kupon) · tatimi ${taxRate}% ≈ ${eurTxt(Math.round(p.total * taxRate) / 100)}. Mos harro kuponin fiskal.`}`, "info"]);
-    if (recent && /refuzuar/i.test(p.status)) items.push([`bring:${p.id}:s:refuzuar`, `Refuzuar: ${who}`, `Statusi: "${p.status}". ${p.product} · ${p.total}€. Telefoni: ${p.phone || "—"}.`, "critical"]);
-    if (recent && p.status === "E kthyer") items.push([`bring:${p.id}:s:kthyer`, `Kthyer: ${who}`, "Dërgesa u kthye te ju sipas BringPlus. Kontrolloni porosinë.", "critical"]);
+    if (DONE.has(p.status) && deliveredRecent) items.push([`bring:${p.id}:s:dorezuar`, `Dorëzuar: ${who}`, `${p.product} · ${p.total}€ u dorëzua te klienti.\n${beforeStart(p) ? `🧾 Porosi e bërë para ${taxStart.split("-").reverse().join(".")}: nuk llogaritet.` : `🧾 Për deklarim: ${eurTxt(p.total)} (me postën, si në kupon) · tatimi ${taxRate}% ≈ ${eurTxt(Math.round(p.total * taxRate) / 100)}. Mos harro kuponin fiskal.`}`, "info",
+      { o: 4, i: "✅", l: "U dorëzua", x: [beforeStart(p) ? `🧾 Porosi para ${taxStart.split("-").reverse().join(".")} – nuk hyn në tatime.` : `🧾 Kupon fiskal: ${eurTxt(p.total)} · tatimi ${taxRate}% ≈ ${eurTxt(Math.round(p.total * taxRate) / 100)}`] }]);
+    if (recent && /refuzuar/i.test(p.status)) items.push([`bring:${p.id}:s:refuzuar`, `Refuzuar: ${who}`, `Statusi: "${p.status}". ${p.product} · ${p.total}€. Telefoni: ${p.phone || "—"}.`, "critical", { o: 1, i: "❌", l: "U refuzua", tel: true, x: /^e refuzuar$/i.test(p.status) ? [] : [`Statusi: ${p.status}`] }]);
+    if (recent && p.status === "E kthyer") items.push([`bring:${p.id}:s:kthyer`, `Kthyer: ${who}`, "Dërgesa u kthye te ju sipas BringPlus. Kontrolloni porosinë.", "critical", { o: 2, i: "↩️", l: "U kthye te ju", x: ["👉 Kontrolloni produktin kur t’ju vijë."] }]);
     // Every other BringPlus status change (në magazinë/depo, në shpërndarje, pickup, gati për likuidim, e likuiduar, ...):
     // before, only new/delivered/refused/returned/problematic were sent. Now any change of status is sent once.
     const SPECIFIC = /^(E dorëzuar|E kthyer|Problematike|Për refuzim)$|refuzuar/i;
     const PAID = /likuid/i; // liquidated / ready for liquidation: no phone messages (owner asked)
     if (!p.status) continue; // status not read (page half-loaded): never alert on a guess
     if (prev != null && p.status && prev !== p.status && !SPECIFIC.test(p.status) && !PAID.test(p.status))
-      items.push([`bring:${p.id}:chg:${p.status}`, `${p.status}: ${who}`, `Statusi në BringPlus ndryshoi: "${prev}" → "${p.status}". ${p.product} · ${p.total}€.`, "info"]);
+      items.push([`bring:${p.id}:chg:${p.status}`, `${p.status}: ${who}`, `Statusi në BringPlus ndryshoi: "${prev}" → "${p.status}". ${p.product} · ${p.total}€.`, "info", { o: 6, i: STATUS_ICON(p.status), l: p.status, x: [`🔄 ${prev} → ${p.status}`] }]);
     if (DONE.has(p.status)) {
       // courier comments on delivered parcels were ignored before
-      if (p.comment && !PAID.test(p.status) && !DONE.has(prev)) items.push([`bring:${p.id}:c:${hash(p.comment)}`, `BringPlus: ${who}`, p.comment, "warning"]);
-      for (const it of items) await emit(p, it); continue;
+      if (p.comment && !PAID.test(p.status) && !DONE.has(prev)) items.push([`bring:${p.id}:c:${hash(p.comment)}`, `BringPlus: ${who}`, p.comment, "warning", { o: 7, i: "💬", l: "Koment nga postieri", tel: true, x: [`🗨️ “${first(p.comment)}”`] }]);
+      await emitAll(p, items); continue;
     }
-    if (p.comment) items.push([`bring:${p.id}:c:${hash(p.comment)}`, `BringPlus: ${who}`, p.comment, "warning"]);
-    if (p.status === "Problematike" || p.status === "Për refuzim") items.push([`bring:${p.id}:s:${p.status}`, `${p.status}: ${who}`, `Statusi në BringPlus është "${p.status}". Telefoni i klientit: ${p.phone || "—"}.`, "warning"]);
-    for (const it of items) await emit(p, it);
+    if (p.comment) items.push([`bring:${p.id}:c:${hash(p.comment)}`, `BringPlus: ${who}`, p.comment, "warning", { o: 7, i: "💬", l: "Koment nga postieri", tel: true, x: [`🗨️ “${first(p.comment)}”`] }]);
+    if (p.status === "Problematike" || p.status === "Për refuzim") items.push([`bring:${p.id}:s:${p.status}`, `${p.status}: ${who}`, `Statusi në BringPlus është "${p.status}". Telefoni i klientit: ${p.phone || "—"}.`, "warning",
+      { o: 3, i: "⚠️", l: p.status, tel: true, x: [p.status === "Për refuzim" ? "👉 Shënuar për refuzim – telefonojeni klientin sa më shpejt." : "👉 Ka problem me dërgesën – kontaktoni klientin."] }]);
+    await emitAll(p, items);
   }
   // Payouts: tell the owner when a payout is created and when its status changes (e.g. "Pranuar nga shitësi" = money received).
   if (payoutErr) await emit({ id: "payout-read" }, [`payout-read-fail:${new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Berlin" })}`, "Pagesat e BringPlus nuk po lexohen", `Sinkronizimi nuk arriti të lexojë faqen e pagesave: ${payoutErr}`, "warning"]);
@@ -472,8 +497,9 @@ async function main() {
     // a missing date no longer hides the payout (before: no date -> no notification at all)
     const fresh = !q.createdAt || q.createdAt >= addDaysLocal(new Date(), -10); if (!fresh) continue;
     const sum = `${q.amount}${q.parcels ? " · " + q.parcels : ""}${q.period ? " · " + q.period : ""}`;
-    const msg = /pranuar/i.test(q.status) ? [`payout:${q.id}:${q.status}`, `Pagesa ${q.id} u pranua`, `${sum}. Statusi: ${q.status}.`, "info"]
-      : [`payout:${q.id}:${q.status}`, `Pagesë nga BringPlus (${q.id}): ${q.status}`, `${sum}.`, "info"];
+    const card = `💶 <b>${/pranuar/i.test(q.status) ? "Pagesa u pranua" : "Pagesë nga BringPlus"}</b>\n\n💰 ${esc(q.amount)}${q.parcels ? `\n📦 ${esc(q.parcels)}` : ""}${q.period ? `\n🗓 ${esc(q.period)}` : ""}\n📌 ${esc(q.status)}\n🧾 Nr. ${esc(q.id)}`;
+    const msg = /pranuar/i.test(q.status) ? [`payout:${q.id}:${q.status}`, `Pagesa ${q.id} u pranua`, `${sum}. Statusi: ${q.status}.`, "info", { raw: card }]
+      : [`payout:${q.id}:${q.status}`, `Pagesë nga BringPlus (${q.id}): ${q.status}`, `${sum}.`, "info", { raw: card }];
     await emit({ id: "payout" + q.id }, msg);
   }
   for (const [k, name] of unknownNames) removedNotes.push([`bring:unknown-product:${hash(k)}`, `Produkt i panjohur nga BringPlus: "${name}"`, "Porosia u regjistrua, por stoku nuk u zbrit sepse ky emër nuk lidhet me asnjë produkt. Lidheni një herë te ROY OS → Stoku → Emrat nga BringPlus dhe herët e tjera zbritet vetë.", "warning"]);
@@ -605,13 +631,13 @@ async function main() {
     const title = test ? `Përmbledhja e ditës (provë) · ${label}` : `Përmbledhja e ditës · ${label}`;
     const { data: isNew, error } = await db.rpc("bring_notify", { p_org: orgId, p_key: test ? `summary-test:${test}` : `summary:${today}`, p_title: title, p_body: lines.join("\n"), p_sev: "info" });
     if (error) throw new Error(error.message);
-    if (isNew) { await tgSend(`${title}\n\n${lines.join("\n")}`); console.log("Përmbledhja e ditës u dërgua."); }
+    if (isNew) { await tgSend(`📋 <b>${esc(title)}</b>\n\n${esc(lines.join("\n"))}`, undefined, true); console.log("Përmbledhja e ditës u dërgua."); }
   }
   if (alerts) console.log(`${alerts} njoftime të reja u shtuan te ROY OS.`);
   // paced sending (Telegram allows ~1 message/second per chat); the cap only protects against a flood after a long outage
   const CAP = 25;
-  for (const t of toPhone.slice(0, CAP)) { await tgSend(t); await pause(1100); }
-  if (toPhone.length > CAP) await tgSend(`... dhe edhe ${toPhone.length - CAP} njoftime të tjera te ROY OS (faqja Njoftimet).`);
+  for (const t of toPhone.slice(0, CAP)) { await tgSend(t, undefined, true); await pause(1100); }
+  if (toPhone.length > CAP) await tgSend(`ℹ️ Edhe ${toPhone.length - CAP} njoftime të tjera i gjeni te ROY OS → Njoftimet.`);
   if (!DRY) await heartbeat(db, orgId, true, `${parcels.length} dërgesa · ${out.created} të reja · ${out.updated} statuse`);
   console.log(`\nPërfundoi${DRY ? " (provë, asgjë nuk u ndryshua)" : ""}: ${out.created} të reja, ${out.updated} statuse të përditësuara, ${out.skipped} të anashkaluara.`);
   if (out.failed.length) console.log("Probleme:", out.failed.map(([i, w]) => `${i}: ${w}`).join("; "));
@@ -622,10 +648,10 @@ async function heartbeat(db, orgId, ok, message) {
   try {
     const { data: alert, error } = await db.rpc("sync_heartbeat", { p_org: orgId, p_source: SOURCE, p_ok: ok, p_message: message });
     if (error) return;
-    if (alert) await tgSend(ok ? `ROY OS (${SOURCE}): sinkronizimi me BringPlus punon sërish.`
-      : `ROY OS (${SOURCE}): sinkronizimi me BringPlus nuk po punon.\n${message}` + (/futur në BringPlus/.test(message) ? (CLOUD
-        ? "\nSesioni i BringPlus në GitHub skadoi. Te Mac-u:  node scripts/bring-sync.mjs --login  pastaj  node scripts/bring-sync.mjs --export-cloud  dhe përditësoni sekretin ROY_CLOUD te GitHub."
-        : "\nTe Mac-u:  node scripts/bring-sync.mjs --login") : ""));
+    if (alert) await tgSend(ok ? `✅ <b>Sinkronizimi me BringPlus punon sërish</b>\nBurimi: ${SOURCE}`
+      : `⛔ <b>Sinkronizimi me BringPlus ka ndaluar</b>\nBurimi: ${SOURCE}\n\n${esc(message)}` + (/futur në BringPlus/.test(message) ? (CLOUD
+        ? "\n\n👉 Sesioni i BringPlus në GitHub skadoi. Te Mac-u: <code>node scripts/bring-sync.mjs --login</code>, pastaj <code>node scripts/bring-sync.mjs --export-cloud</code> dhe përditësoni sekretin ROY_CLOUD te GitHub."
+        : "\n\n👉 Te Mac-u: <code>node scripts/bring-sync.mjs --login</code>") : ""), undefined, true);
   } catch {}
 }
 async function failedHeartbeat(message) {
