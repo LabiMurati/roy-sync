@@ -116,8 +116,11 @@ async function readConv(frame, conv) {
   const texts = await frame.$$eval('[data-e2e="dm-new-message-text"]', (els) => els.map((e) => e.textContent ?? "")).catch(() => []);
   return { nick: conv.nick, user, phones: phonesIn(texts), time: conv.time, at: Date.now() };
 }
+const SHOP_UID = "7570704735650022411";
+/** The customer's TikTok user id, taken from the conversation id (0:1:<uid>:<uid>): opens the chat directly via /messages?u=<uid>. */
+const uidOf = (convId) => String(convId ?? "").split(":").slice(2).find((x) => /^\d{6,}$/.test(x) && x !== SHOP_UID) ?? "";
 const digitsOf = (p) => String(p ?? "").replace(/\D/g, "").slice(-8);
-function byPhone(ix, t) { const d = digitsOf(t.phone); if (d.length !== 8) return null; const hit = Object.values(ix.convs).filter((c) => c.phones?.includes(d)).sort((a, b) => b.at - a.at)[0]; return hit ? { user: hit.user, nick: hit.nick, by: "phone" } : null; }
+function byPhone(ix, t) { const d = digitsOf(t.phone); if (d.length !== 8) return null; const hit = Object.entries(ix.convs).filter(([, c]) => c.phones?.includes(d)).sort((a, b) => b[1].at - a[1].at)[0]; return hit ? { user: hit[1].user, nick: hit[1].nick, uid: uidOf(hit[0]), by: "phone" } : null; }
 function nameScore(c, name) {
   const parts = norm(name).split(" ").filter((x) => x.length >= 2); if (parts.length < 2) return 0;
   const first = parts[0], last = parts[parts.length - 1]; const n = norm(c.nick), nn = n.replace(/ /g, ""), u = norm(c.user).replace(/ /g, "");
@@ -126,7 +129,7 @@ function nameScore(c, name) {
   if (nn.includes(last) || u.includes(last)) return 1;
   return 0;
 }
-function byName(ix, t) { const hits = Object.values(ix.convs).map((c) => [c, nameScore(c, t.name)]).filter(([, s]) => s >= 2); return hits.length === 1 ? { user: hits[0][0].user, nick: hits[0][0].nick, by: "name" } : null; }
+function byName(ix, t) { const hits = Object.entries(ix.convs).map(([id, c]) => [c, nameScore(c, t.name), id]).filter(([, s]) => s >= 2); return hits.length === 1 ? { user: hits[0][0].user, nick: hits[0][0].nick, uid: uidOf(hits[0][2]), by: "name" } : null; }
 
 async function find(targets) {
   const ix = loadIndex(); const done = new Map();
