@@ -40,15 +40,15 @@ function env() {
 const kc = (acct) => { if (CLOUD) return CLOUD.kc?.[acct] ?? ""; try { return execFileSync("security", ["find-generic-password", "-a", acct, "-s", KEYCHAIN, "-w"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim(); } catch { return ""; } };
 const kcSet = (acct, v) => spawnSync("security", ["add-generic-password", "-U", "-a", acct, "-s", KEYCHAIN, "-w", v], { stdio: "ignore" }).status === 0;
 /** Sends to the work chat by default; pass a chat id to send elsewhere (the AI chat). */
-async function tgSend(text, toChat, html = false, silent = false) {
+async function tgSend(text, toChat, html = false, silent = false, extra = null) {
   const token = kc("tg_token"), chat = toChat || kc("tg_chat"); if (!token || !chat) return false;
   // Telegram refuses bursts (HTTP 429 "Too Many Requests"); before, such a message was lost for good. Now it waits and retries.
   for (let i = 0; i < 5; i++) {
     try {
-      const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: chat, text: text.slice(0, 3500), disable_web_page_preview: true, ...(html ? { parse_mode: "HTML" } : {}), ...(silent ? { disable_notification: true } : {}) }), signal: AbortSignal.timeout(20_000) });
+      const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: chat, text: text.slice(0, 3500), disable_web_page_preview: true, ...(html ? { parse_mode: "HTML" } : {}), ...(silent ? { disable_notification: true } : {}), ...(extra ?? {}) }), signal: AbortSignal.timeout(20_000) });
       if (r.ok) return true;
       const j = await r.json().catch(() => ({}));
-      if (html && r.status === 400) return tgSend(text.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"), toChat, false, silent); // markup refused: send it plain
+      if (html && r.status === 400) return tgSend(text.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"), toChat, false, silent, null); // markup refused: send it plain
       if (r.status !== 429 && r.status < 500) { console.log(`Kujdes: Telegram e refuzoi mesazhin (${r.status}): ${j.description ?? ""}`); return false; }
       await new Promise((res) => setTimeout(res, ((j.parameters?.retry_after ?? 3) + 1) * 1000));
     } catch { await new Promise((res) => setTimeout(res, 3000)); }
@@ -57,6 +57,27 @@ async function tgSend(text, toChat, html = false, silent = false) {
   return false;
 }
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Problem / refusal / courier-comment cards: find the customer's chat (Facebook by the phone written in the chat, else TikTok) and add a button that opens it. Read only. */
+async function attachChats(db, orgId, items) {
+  if (!items.length) return;
+  const pending = [];
+  for (const m of items) {
+    const d = String(m.p.phone ?? "").replace(/\D/g, "").slice(-8); let hit = null;
+    if (d.length === 8) { try {
+      const { data } = await db.rpc("courier_find_chat", { p_org: orgId, p_digits: d }); const h = (data ?? [])[0];
+      if (h) { const { data: c } = await db.from("social_contacts").select("link").eq("org_id", orgId).eq("platform", h.platform).eq("user_id", h.user_id).limit(1);
+        hit = { where: h.platform === "instagram" ? "Instagram" : "Facebook", link: c?.[0]?.link || `https://business.facebook.com/latest/inbox/${h.platform === "instagram" ? "instagram" : "messenger"}`, sure: true }; }
+    } catch {} }
+    if (hit) m.chatHit = hit; else pending.push(m);
+  }
+  if (pending.length) { try {
+    const r = spawnSync(process.execPath, [new URL("./tiktok-inbox.mjs", import.meta.url).pathname, "--find"], { input: JSON.stringify(pending.map((m, i) => ({ key: i, name: m.p.name, phone: m.p.phone }))), timeout: 100_000, encoding: "utf8", env: { ...process.env, TT_BUDGET: "60000" } });
+    for (const x of JSON.parse(String(r.stdout || "[]").trim().split("\n").pop() || "[]")) if (x.user && pending[x.key]) pending[x.key].chatHit = { where: "TikTok", user: x.user, link: `https://www.tiktok.com/${x.user}`, sure: x.by === "phone" };
+  } catch {} }
+  for (const m of items) { const h = m.chatHit;
+    m.t += h ? `\n📍 Biseda: <b>${esc(h.where)}</b>${h.user ? " " + esc(h.user) : ""}${h.sure ? " ✓ e gjetur me numrin e telefonit" : " (e gjetur me emrin, kontrollojeni)"}${h.user ? "\nℹ️ Butoni hap profilin në TikTok: shtypni “Message”." : ""}` : "\n📍 Biseda nuk u gjet (Facebook / TikTok, 7 ditët e fundit)";
+    if (h) m.extra = { reply_markup: { inline_keyboard: [[{ text: `💬 Hap bisedën në ${h.where}`, url: h.link }]] } }; }
+}
 /** Bot profile texts in Telegram (description + short description). */
 async function botProfile() {
   const token = kc("tg_token"); if (!token) return false;
@@ -475,7 +496,7 @@ async function main() {
     const isNew = got.find((g) => g.o === 5);
     if (isNew && got.every((g) => g.o >= 5)) { toPhone.push({ t: parcelCard(p, [isNew]), chat: ordersChat }); return; } // new order: own chat, with sound
     if (got.every((g) => g.o >= 5)) return; // ordinary status change: not sent to the phone
-    toPhone.push({ t: parcelCard(p, got), silent: got.every((g) => g.o >= 4) }); // delivered: silent; problems: with sound
+    toPhone.push({ t: parcelCard(p, got), silent: got.every((g) => g.o >= 4), p, find: got.some((g) => g.tel) }); // delivered: silent; problems: with sound (+ button to the customer's chat)
   }
   for (const p of parcels) {
     const who = `${p.id} · ${cap(p.name)}${p.city ? ", " + cap(p.city) : ""}`;
@@ -681,7 +702,8 @@ async function main() {
     const list = rows.slice(0, 40).map((p) => `• ${esc(cap(p.name) || "—")}${p.city ? ` · ${esc(cap(p.city))}` : ""} — ${esc(first(p.product))}${p.total != null ? ` · ${esc(eurTxt(p.total))}` : ""}`);
     toPhone.push({ t: `${i} <b>${esc(head)} · ${rows.length}</b>\n\n${list.join("\n")}${rows.length > 40 ? `\n… edhe ${rows.length - 40} te ROY OS` : ""}`, silent: true });
   }
-  for (const m of toPhone.slice(0, CAP)) { await tgSend(m.t, m.chat || undefined, true, !!m.silent); await pause(1100); }
+  try { await attachChats(db, orgId, toPhone.slice(0, CAP).filter((m) => m.find)); } catch (e) { console.log("Kujdes: kërkimi i bisedave dështoi: " + e.message); }
+  for (const m of toPhone.slice(0, CAP)) { if (!(await tgSend(m.t, m.chat || undefined, true, !!m.silent, m.extra || null)) && m.extra) await tgSend(m.t, m.chat || undefined, true, !!m.silent); await pause(1100); }
   if (toPhone.length > CAP) await tgSend(`ℹ️ Edhe ${toPhone.length - CAP} njoftime të tjera i gjeni te ROY OS → Njoftimet.`, undefined, false, true);
   if (!DRY) await heartbeat(db, orgId, true, `${parcels.length} dërgesa · ${out.created} të reja · ${out.updated} statuse`);
   console.log(`\nPërfundoi${DRY ? " (provë, asgjë nuk u ndryshua)" : ""}: ${out.created} të reja, ${out.updated} statuse të përditësuara, ${out.skipped} të anashkaluara.`);
