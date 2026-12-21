@@ -74,9 +74,19 @@ async function attachChats(db, orgId, items) {
     const r = spawnSync(process.execPath, [new URL("./tiktok-inbox.mjs", import.meta.url).pathname, "--find"], { input: JSON.stringify(pending.map((m, i) => ({ key: i, name: m.p.name, phone: m.p.phone }))), timeout: 100_000, encoding: "utf8", env: { ...process.env, TT_BUDGET: "60000" } });
     for (const x of JSON.parse(String(r.stdout || "[]").trim().split("\n").pop() || "[]")) if (x.user && pending[x.key]) pending[x.key].chatHit = { where: "TikTok", user: x.user, link: `https://www.tiktok.com/${x.user}`, sure: x.by === "phone" };
   } catch {} }
+  const REFUSE_TEXT = "Pershendetje, posta na njoftoi qe porosia juaj eshte per refuzim. A ka ndonje problem? Nese e doni ende porosine, na shkruani ketu dhe ia kalojme postierit. Faleminderit!";
+  for (const m of items) {
+    if (!/refuz/i.test(m.p.status || "")) continue;
+    try { const { data: fresh } = await db.rpc("bring_notify", { p_org: orgId, p_key: `msgbtn:${m.p.id}`, p_title: `Mesazhi për klientin u përgatit: ${m.p.id}`, p_body: REFUSE_TEXT, p_sev: "info" });
+      try { await db.from("notifications").update({ read_at: new Date().toISOString() }).eq("org_id", orgId).eq("dedupe_key", `msgbtn:${m.p.id}`); } catch {}
+      if (fresh) m.msg = REFUSE_TEXT; else m.msgDone = true; } catch {}
+  }
   for (const m of items) { const h = m.chatHit;
     m.t += h ? `\n📍 Biseda: <b>${esc(h.where)}</b>${h.user ? " " + esc(h.user) : ""}${h.sure ? " ✓ e gjetur me numrin e telefonit" : " (e gjetur me emrin, kontrollojeni)"}${h.user ? "\nℹ️ Butoni hap profilin në TikTok: shtypni “Message”." : ""}` : "\n📍 Biseda nuk u gjet (Facebook / TikTok, 7 ditët e fundit)";
-    if (h) m.extra = { reply_markup: { inline_keyboard: [[{ text: `💬 Hap bisedën në ${h.where}`, url: h.link }]] } }; }
+    if (m.msg) m.t += `\n\n✉️ Mesazhi për klientin:\n<code>${esc(m.msg)}</code>`;
+    if (m.msgDone) m.t += "\nℹ️ Mesazhi për këtë porosi është dhënë më herët (mos e dërgoni sërish).";
+    const rows = []; if (m.msg) rows.push([{ text: "📋 Kopjo mesazhin", copy_text: { text: m.msg } }]); if (h) rows.push([{ text: `💬 Hap bisedën në ${h.where}`, url: h.link }]);
+    if (rows.length) m.extra = { reply_markup: { inline_keyboard: rows } }; }
 }
 /** Bot profile texts in Telegram (description + short description). */
 async function botProfile() {

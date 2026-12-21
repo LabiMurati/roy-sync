@@ -131,8 +131,8 @@ async function noAnswer(token) {
         `📍 Biseda: <b>${esc(c.where)}</b>${c.tiktokUser ? ` ${esc(c.tiktokUser)}${c.nick && c.nick !== c.tiktokUser ? ` (${esc(c.nick)})` : ""}` : ""}${c.platform === "tiktok" && !c.tiktokUser ? " (nuk u gjet as në TikTok, as në Facebook/Instagram)" : c.sure ? " ✓ e gjetur me numrin e telefonit" : " (e gjetur me emrin, kontrollojeni)"}`,
         ...(!c.exact ? [`🔎 Kërkoni në chat: ${esc(c.customer)}`] : []),
         ...(c.tiktokUser ? ["ℹ️ Butoni hap profilin në TikTok: shtypni “Message”."] : []),
-        "", "👇 Prekni mesazhin për ta kopjuar, pastaj butonin dhe Send:", `<code>${esc(c.text)}</code>`].join("\n");
-      const r1 = await tg("sendMessage", { chat_id: ops, text: html, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: [[{ text: `💬 Hap bisedën në ${c.where}`, url: c.link }]] } });
+        "", "👇 Shtypni “📋 Kopjo mesazhin”, pastaj “💬 Hap bisedën”, ngjiteni dhe Send:", `<code>${esc(c.text)}</code>`].join("\n");
+      const r1 = await tg("sendMessage", { chat_id: ops, text: html, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: [[{ text: "📋 Kopjo mesazhin", copy_text: { text: String(c.text).slice(0, 256) } }], [{ text: `💬 Hap bisedën në ${c.where}`, url: c.link }]] } });
       if (!r1?.ok) await tg("sendMessage", { chat_id: ops, text: html, parse_mode: "HTML", disable_web_page_preview: true });
       await new Promise((r) => setTimeout(r, 1100));
     }
