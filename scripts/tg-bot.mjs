@@ -122,7 +122,7 @@ async function noAnswer(token) {
       if (want.length) { const { spawnSync } = await import("node:child_process");
         const r = spawnSync(process.execPath, [new URL("./tiktok-inbox.mjs", import.meta.url).pathname, "--find"], { input: JSON.stringify(want.map((c, i) => ({ key: i, name: c.customer, phone: c.phone }))), timeout: 170_000, encoding: "utf8", env: process.env });
         for (const x of JSON.parse(String(r.stdout || "[]").trim().split("\n").pop() || "[]")) { const c = want[x.key]; if (!c || !x.user) continue; if (c.platform !== "tiktok" && x.by !== "phone") continue;
-          Object.assign(c, { platform: "tiktok", where: "TikTok", link: `https://www.tiktok.com/${x.user}`, direct: false, uid: x.uid || "", exact: true, sure: x.by === "phone", tiktokUser: x.user, nick: x.nick || "" }); } }
+          Object.assign(c, { platform: "tiktok", where: "TikTok", link: x.uid ? `https://www.tiktok.com/messages?u=${x.uid}` : `https://www.tiktok.com/${x.user}`, direct: !!x.uid, profile: `https://www.tiktok.com/${x.user}`, exact: true, sure: x.by === "phone", tiktokUser: x.user, nick: x.nick || "" }); } }
     } catch { console.log("ROY AI: kërkimi në TikTok dështoi."); }
   }
   if (a?.cards?.length) {
@@ -132,7 +132,7 @@ async function noAnswer(token) {
         ...(!c.exact ? [`🔎 Kërkoni në chat: ${esc(c.customer)}`] : []),
         ...(c.tiktokUser && !c.direct ? ["ℹ️ Butoni hap profilin në TikTok: shtypni “Message”."] : []),
         "", "👇 Shtypni “📋 Kopjo mesazhin”, pastaj “💬 Hap bisedën”, ngjiteni dhe Send:", `<code>${esc(c.text)}</code>`].join("\n");
-      const r1 = await tg("sendMessage", { chat_id: ops, text: html, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: [[{ text: "📋 Kopjo mesazhin", copy_text: { text: String(c.text).slice(0, 256) } }], [{ text: `💬 Hap bisedën në ${c.where}`, url: c.link }]] } });
+      const r1 = await tg("sendMessage", { chat_id: ops, text: html, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: [[{ text: "📋 Kopjo mesazhin", copy_text: { text: String(c.text).slice(0, 256) } }], [{ text: `💬 Hap bisedën në ${c.where}`, url: c.link }], ...(c.direct ? [[{ text: "📱 Në iPhone: profili → Message", url: c.profile }]] : [])] } });
       if (!r1?.ok) await tg("sendMessage", { chat_id: ops, text: html, parse_mode: "HTML", disable_web_page_preview: true });
       await new Promise((r) => setTimeout(r, 1100));
     }

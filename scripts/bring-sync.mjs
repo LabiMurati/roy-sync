@@ -72,7 +72,7 @@ async function attachChats(db, orgId, items) {
   }
   if (pending.length) { try {
     const r = spawnSync(process.execPath, [new URL("./tiktok-inbox.mjs", import.meta.url).pathname, "--find"], { input: JSON.stringify(pending.map((m, i) => ({ key: i, name: m.p.name, phone: m.p.phone }))), timeout: 100_000, encoding: "utf8", env: { ...process.env, TT_BUDGET: "60000" } });
-    for (const x of JSON.parse(String(r.stdout || "[]").trim().split("\n").pop() || "[]")) if (x.user && pending[x.key]) pending[x.key].chatHit = { where: "TikTok", user: x.user, link: `https://www.tiktok.com/${x.user}`, direct: false, uid: x.uid || "", sure: x.by === "phone" };
+    for (const x of JSON.parse(String(r.stdout || "[]").trim().split("\n").pop() || "[]")) if (x.user && pending[x.key]) pending[x.key].chatHit = { where: "TikTok", user: x.user, link: x.uid ? `https://www.tiktok.com/messages?u=${x.uid}` : `https://www.tiktok.com/${x.user}`, direct: !!x.uid, profile: `https://www.tiktok.com/${x.user}`, sure: x.by === "phone" };
   } catch {} }
   const REFUSE_TEXT = "Pershendetje, posta na njoftoi qe porosia juaj eshte per refuzim. A ka ndonje problem? Nese e doni ende porosine, na shkruani ketu dhe ia kalojme postierit. Faleminderit!";
   const PROBLEM_TEXT = "Pershendetje, posta na njoftoi qe ka nje problem me dergesen tuaj dhe postieri nuk ju ka kontaktuar dot. Ju lutem na shkruani ketu numrin e telefonit dhe adresen e sakte, qe t'ia kalojme postierit. Faleminderit!";
@@ -87,7 +87,7 @@ async function attachChats(db, orgId, items) {
     m.t += h ? `\n📍 Biseda: <b>${esc(h.where)}</b>${h.user ? " " + esc(h.user) : ""}${h.sure ? " ✓ e gjetur me numrin e telefonit" : " (e gjetur me emrin, kontrollojeni)"}${h.user && !h.direct ? "\nℹ️ Butoni hap profilin në TikTok: shtypni “Message”." : ""}` : "\n📍 Biseda nuk u gjet (Facebook / TikTok, 7 ditët e fundit)";
     if (m.msg) m.t += `\n\n✉️ Mesazhi për klientin:\n<code>${esc(m.msg)}</code>`;
     if (m.msgDone) m.t += "\nℹ️ Mesazhi për këtë porosi është dhënë më herët (mos e dërgoni sërish).";
-    const rows = []; if (m.msg) rows.push([{ text: "📋 Kopjo mesazhin", copy_text: { text: m.msg } }]); if (h) rows.push([{ text: `💬 Hap bisedën në ${h.where}`, url: h.link }]);
+    const rows = []; if (m.msg) rows.push([{ text: "📋 Kopjo mesazhin", copy_text: { text: m.msg } }]); if (h) rows.push([{ text: `💬 Hap bisedën në ${h.where}`, url: h.link }]); if (h?.direct) rows.push([{ text: "📱 Në iPhone: profili → Message", url: h.profile }]);
     if (rows.length) m.extra = { reply_markup: { inline_keyboard: rows } }; }
 }
 /** Bot profile texts in Telegram (description + short description). */
