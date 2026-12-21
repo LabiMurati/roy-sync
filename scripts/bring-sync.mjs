@@ -72,7 +72,7 @@ async function attachChats(db, orgId, items) {
   }
   if (pending.length) { try {
     const r = spawnSync(process.execPath, [new URL("./tiktok-inbox.mjs", import.meta.url).pathname, "--find"], { input: JSON.stringify(pending.map((m, i) => ({ key: i, name: m.p.name, phone: m.p.phone }))), timeout: 100_000, encoding: "utf8", env: { ...process.env, TT_BUDGET: "60000" } });
-    for (const x of JSON.parse(String(r.stdout || "[]").trim().split("\n").pop() || "[]")) if (x.user && pending[x.key]) pending[x.key].chatHit = { where: "TikTok", user: x.user, link: x.uid ? `https://www.tiktok.com/messages?u=${x.uid}` : `https://www.tiktok.com/${x.user}`, direct: !!x.uid, sure: x.by === "phone" };
+    for (const x of JSON.parse(String(r.stdout || "[]").trim().split("\n").pop() || "[]")) if (x.user && pending[x.key]) pending[x.key].chatHit = { where: "TikTok", user: x.user, link: `https://www.tiktok.com/${x.user}`, direct: false, uid: x.uid || "", sure: x.by === "phone" };
   } catch {} }
   const REFUSE_TEXT = "Pershendetje, posta na njoftoi qe porosia juaj eshte per refuzim. A ka ndonje problem? Nese e doni ende porosine, na shkruani ketu dhe ia kalojme postierit. Faleminderit!";
   const PROBLEM_TEXT = "Pershendetje, posta na njoftoi qe ka nje problem me dergesen tuaj dhe postieri nuk ju ka kontaktuar dot. Ju lutem na shkruani ketu numrin e telefonit dhe adresen e sakte, qe t'ia kalojme postierit. Faleminderit!";

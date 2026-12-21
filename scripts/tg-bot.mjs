@@ -122,7 +122,7 @@ async function noAnswer(token) {
       if (want.length) { const { spawnSync } = await import("node:child_process");
         const r = spawnSync(process.execPath, [new URL("./tiktok-inbox.mjs", import.meta.url).pathname, "--find"], { input: JSON.stringify(want.map((c, i) => ({ key: i, name: c.customer, phone: c.phone }))), timeout: 170_000, encoding: "utf8", env: process.env });
         for (const x of JSON.parse(String(r.stdout || "[]").trim().split("\n").pop() || "[]")) { const c = want[x.key]; if (!c || !x.user) continue; if (c.platform !== "tiktok" && x.by !== "phone") continue;
-          Object.assign(c, { platform: "tiktok", where: "TikTok", link: x.uid ? `https://www.tiktok.com/messages?u=${x.uid}` : `https://www.tiktok.com/${x.user}`, direct: !!x.uid, exact: true, sure: x.by === "phone", tiktokUser: x.user, nick: x.nick || "" }); } }
+          Object.assign(c, { platform: "tiktok", where: "TikTok", link: `https://www.tiktok.com/${x.user}`, direct: false, uid: x.uid || "", exact: true, sure: x.by === "phone", tiktokUser: x.user, nick: x.nick || "" }); } }
     } catch { console.log("ROY AI: kërkimi në TikTok dështoi."); }
   }
   if (a?.cards?.length) {
