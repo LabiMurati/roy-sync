@@ -351,6 +351,21 @@ async function main() {
   // Separate Telegram group for NEW ORDERS (own notification sound on the phone). Linked by writing /porosi in that group
   // (the ROY AI bot on GitHub saves it). Not linked yet: new orders go to the work chat, with sound.
   let ordersChat = null; try { const { data: oc } = await db.from("notifications").select("body").eq("org_id", orgId).like("dedupe_key", "tgchat:orders:%").order("created_at", { ascending: false }).limit(1); ordersChat = oc?.[0]?.body?.trim() || null; } catch {}
+  // Orders from royjewelry.org: one Telegram card each in the orders group (with sound), once. Only open ones from the last 2 days.
+  if (!DRY) { try {
+    const since = new Date(Date.now() - 2 * 86400_000).toISOString();
+    const { data: wo } = await db.from("notifications").select("id,title,body,created_at").eq("org_id", orgId).eq("kind", "web_order").is("resolved_at", null).gte("created_at", since).order("created_at", { ascending: true }).limit(20);
+    for (const w of wo ?? []) {
+      const key = `tgweb:${w.id}`;
+      const { data: fresh } = await db.rpc("bring_notify", { p_org: orgId, p_key: key, p_title: `Porosia nga faqja u dërgua në Telegram`, p_body: String(w.title ?? ""), p_sev: "info" });
+      if (!fresh) continue;
+      try { await db.from("notifications").update({ read_at: new Date().toISOString() }).eq("org_id", orgId).eq("dedupe_key", key); } catch {}
+      const card = `🛍️ <b>Porosi e re nga faqja</b> · royjewelry.org\n\n${esc(String(w.body ?? w.title ?? "")).trim()}\n\n👉 Telefonojeni klientin, konfirmojeni dhe regjistrojeni në BringPlus.`;
+      const extra = { reply_markup: { inline_keyboard: [[{ text: "📋 Hap te ROY OS", url: "https://roy-jewelry-os.vercel.app/web-orders" }]] } };
+      if (!(await tgSend(card, ordersChat || undefined, true, false, extra))) await tgSend(card, ordersChat || undefined, true);
+      await pause(1100);
+    }
+  } catch (e) { console.log("Kujdes: porositë nga faqja: " + e.message); } }
   // Tax rate for "how much to declare" on each delivered order (Kontabiliteti settings; Kosovo trade = 3%).
   let taxRate = 3, taxStart = null; try { const { data: tx } = await db.from("organization_settings").select("tax_rate,tax_registered_on").eq("org_id", orgId).maybeSingle(); if (tx?.tax_rate != null) taxRate = Number(tx.tax_rate); taxStart = tx?.tax_registered_on ?? null; } catch {}
   // orders placed before the start date are never declared (owner's choice), even if delivered later
